@@ -1,0 +1,17 @@
+# Techcombank — CSV statement exported from internet banking.
+#
+# Unverified: the real export may use "Số tiền" with a sign, a separate
+# debit/credit pair, or a semicolon delimiter. Check the header of your own
+# export and edit this file; `xu import statement --dry-run` shows a preview.
+
+bank = "Techcombank"
+delimiter = ","
+skip_rows = 0
+amount_convention = "signed"
+
+[columns]
+date = "Ngày giao dịch"
+description = "Diễn giải"
+amount = "Số tiền"
+balance = "Số dư"
+reference = "Mã giao dịch"

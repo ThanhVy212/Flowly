@@ -1,0 +1,33 @@
+# MB Bank — email transaction notices
+#
+# status = "unverified": the patterns below are **hypotheses** built from public
+# descriptions of MB Bank notices, not from a real mailbox. Phase 0 replaces
+# this with a template validated against 20–30 masked samples (plan-v3 §4.1).
+#
+# Contributing a sample: send the raw email with amounts (keep last 2 digits),
+# account numbers (keep last 4), names and reference codes replaced by
+# placeholders. Never commit real transaction data.
+
+id = "mbbank-email"
+source = "email"
+version = 1
+status = "unverified"
+senders = ["mbbank.com.vn"]
+
+# Money out: card/QR spend or transfer.
+[[pattern]]
+name = "debit"
+direction = "out"
+regex = '''(?:ghi N[ợo]|tr[ií]ch N[ợo]|TRICH NO|GHI NO)[^\d]{0,40}(?P<amount>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).*?(?:S[ốo] d[ưu]|SD)[^0-9]{0,40}(?P<balance_after>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).*?(?:N[ộo]i dung|ND)[:\s]*(?P<content>[^\n<]+).*?(?:M[ãa] (?:giao d[ịi]ch|GD))[:\s]*(?P<reference>[A-Z0-9]{6,})'''
+
+# Money in: salary, incoming transfer.
+[[pattern]]
+name = "credit"
+direction = "in"
+regex = '''(?:ghi C[óo]|GHI CO|nh[ậa]n|NHAN)[^\d]{0,40}(?P<amount>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).*?(?:S[ốo] d[ưu]|SD)[^0-9]{0,40}(?P<balance_after>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).*?(?:N[ộo]i dung|ND)[:\s]*(?P<content>[^\n<]+).*?(?:M[ãa] (?:giao d[ịi]ch|GD))[:\s]*(?P<reference>[A-Z0-9]{6,})'''
+
+# Card spend that only names the card: "The 1234 ... 45.000 VND ..."
+[[pattern]]
+name = "card"
+direction = "out"
+regex = '''(?:th[ẻe]|card)\s+(?:\*+)?(?P<last4>\d{4}).{0,200}?(?P<amount>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).{0,400}?(?:M[ãa] GD|M[ãa] giao d[ịi]ch)[:\s]*(?P<reference>[A-Z0-9]{6,})'''

@@ -1,0 +1,129 @@
+# Phase 0 — Decision log
+
+Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả**. Các quyết
+định kiến trúc lớn có ADR riêng.
+
+## D1. Windows-first, không sync cho tới khi có thiết bị thứ hai
+
+- Lý do: hiện chỉ có một PC Windows, không có Mac/iPhone. Sync là 10–16 tuần và
+  là nguồn lỗi dữ liệu lớn nhất.
+- Hệ quả: schema vẫn có `device_id`, HLC, `op_log` để không phải migrate lại;
+  nhưng không viết `xu-sync` ở giai đoạn này.
+- ADR: [0001](adr/0001-windows-first.md), [0002](adr/0002-no-sync-until-second-device.md).
+
+## D2. Workspace Cargo, crate `xu-*`
+
+`crates/xu-domain`, `xu-storage`, `xu-ingest`, `xu-categorize`, `xu-analytics`,
+`xu-backup`; `apps/cli`. Tên package là `xu-cli`, binary là `xu`.
+
+- Lý do: tách domain khỏi storage để test nhanh; CLI dùng chung crate với UI sau.
+- Hệ quả: **`xu` đã tồn tại trên crates.io** → nếu publish phải đổi tên
+  (ví dụ `xu-ledger`, `xumoney`). Chưa publish nên chưa chặn.
+
+## D3. SQLCipher + khóa 32 byte; khóa tạm ở `<db>.key` / `XU_DB_KEY`
+
+- Lý do: cần mã hóa file DB ngay từ đầu; Credential Manager/DPAPI cần UI hoặc
+  crate `windows`, để giai đoạn 2.
+- Hệ quả: `xu keygen` sinh khóa hex 64 ký tự; `init` tự tạo `<db>.key`. **Mất
+  khóa là mất dữ liệu.** Không log khóa. Backup dùng mật khẩu riêng, không phụ
+  thuộc khóa này.
+- Tương lai: bọc khóa bằng DPAPI + Credential Manager, hoặc Argon2id từ mật
+  khẩu người dùng; giữ nguyên `Db::open(key_hex)`.
+
+## D4. Schema P0 freeze; thêm `transactions.import_fingerprint`
+
+- Lý do: plan-v3 §3.6 yêu cầu chống trùng khi nhập lại cùng file; fingerprint
+  theo nội dung dòng ổn định hơn `external_ref` (sao kê có thể thiếu mã GD).
+- Hệ quả: `docs/schema.sql` có thêm cột + unique partial index
+  `ux_transactions_import_fingerprint`. Đã ghi chú trong file schema.
+- Không đổi: mọi bảng nghiệp vụ có `created_at/updated_at/device_id/deleted_at`;
+  `op_log` và `fx_rates` bất biến.
+
+## D5. Mọi ghi đều đi kèm `op_log` trong cùng transaction
+
+- Lý do: nền cho sync sau này; nếu thiếu op-log thì không thể merge.
+- Hệ quả: repository không được `UPDATE` trực tiếp mà không `append_op`. HLC
+  tăng đơn điệu theo `(timestamp, counter, device_id)`.
+
+## D6. Giao dịch mới mặc định `pending`
+
+- Lý do: nguyên tắc "thà trùng còn hơn sót" chỉ an toàn nếu người dùng duyệt;
+  pending không tính vào số dư.
+- Hệ quả: `balance`, `cashflow`, `top_categories` chỉ tính `confirmed` và bỏ
+  `merged_into_id`.
+
+## D7. Dedup: merge 1-1, ambiguous thì flag, không tự quyết
+
+- Lý do: gộp sai gây sai số dư; im lặng bỏ qua gây sót.
+- Hệ quả: cùng nguồn → chỉ flag `suspected_duplicate_of`; khác nguồn → merge
+  nếu đúng 1 ứng viên trong cửa sổ ±90 giây, cùng tài khoản, cùng số tiền;
+  nhiều ứng viên → flag cả hai chiều. Có `unmerge`.
+- Trùng `external_ref` (cùng mã GD ngân hàng) bị từ chối như "exact duplicate",
+  không tạo bản ghi thứ hai. Không tự merge vì bản ghi gốc có thể là import.
+
+## D8. Backup `.xubk` v1: JSONL + zstd + Argon2id + XChaCha20-Poly1305
+
+- Lý do: phải restore được trên máy mới, không phụ thuộc khóa SQLCipher; verify
+  được mà không cần DB.
+- Tham số: Argon2id m=64 MiB, t=3, p=1, salt 16 byte; nonce 24 byte; header
+  plaintext có manifest, nhưng header được xác thực bằng AEAD associated data.
+- Hệ quả: đổi tham số KDF vẫn restore được bản cũ (tham số nằm trong header).
+  Chi tiết: [`backup-format.md`](backup-format.md).
+
+## D9. Fingerprint import = SHA-256(account, ngày, số tiền, diễn giải, số dư)
+
+- Lý do: ổn định khi nhập lại cùng file; không phụ thuộc mã GD (có ngân hàng
+  không xuất mã).
+- Hệ quả: sửa diễn giải trong file → fingerprint đổi → có thể nhập trùng. Chấp
+  nhận: undo theo batch là lối thoát.
+
+## D10. Phân loại bằng luật deterministic, không ML
+
+- Lý do: giải thích được, test được, không cần dữ liệu huấn luyện.
+- Hệ quả: `xu-categorize` chuẩn hóa merchant (bỏ dấu, bỏ từ nhiễu, bỏ mã tham
+  chiếu) + luật ưu tiên. `xu categorize` áp dụng bộ luật mặc định; sửa tay sau.
+
+## D11. Feature `sqlcipher` (mặc định) và `plain` (chỉ dev)
+
+- Lý do: máy chưa có MSVC/Perl vẫn phải chạy test được.
+- Hệ quả: `xu-storage` không bật feature mặc định; `xu-cli` mặc định bật
+  `sqlcipher`, có `--features plain`. Build `plain` in cảnh báo trong `doctor`
+  và `init`. **Không phát hành build `plain`.**
+
+## D12. Tiền là số nguyên minor units; thời gian là text UTC
+
+- Lý do: không dùng float cho tiền; SQLite không có kiểu thời gian.
+- Hệ quả: VND minor = đồng; USD minor = cent. `occurred_at` dạng
+  `YYYY-MM-DDTHH:MM:SS.ffffffZ`, `occurred_date` dạng `YYYY-MM-DD`.
+
+## D13. Parser số tiền tiếng Việt chặt
+
+- Chấp nhận `1.234.567`, `1.234.567,89`, `-45.000`, `(45.000)`, `45.000-`,
+  `+50.000 VND`, `45.000 đ`, `$12.50`.
+- Từ chối chuỗi có chữ khác ngoài mã tiền tệ (tránh template bắt nhầm cả câu).
+- Hệ quả: VND không có phần thập phân; USD/EUR dùng dấu `.`/`,` linh hoạt.
+
+## D14. Chưa làm: Tauri UI, IMAP, Excel, PDF, MoMo, DPAPI, sync, iOS
+
+- Lý do: cần mẫu thật/toolchain (MSVC, WebView2) và đúng thứ tự plan-v3.
+- Hệ quả: README và go/no-go ghi rõ; không thêm feature giữa giai đoạn.
+
+## D15. Ba chi tiết an toàn dữ liệu phát sinh khi làm CLI
+
+- **Checkpoint cùng ngày là upsert** theo `(account_id, as_of, source)`: nhập lại
+  số dư đã sửa không làm unique index nổ; op-log ghi `patch`, không có hai dòng
+  mâu thuẫn cho cùng ngày.
+- **Allowlist sender khớp theo domain/subdomain hoặc email đầy đủ**, không khớp
+  substring: `mbbank.com.vn` chấp nhận `notice@mail.mbbank.com.vn` nhưng từ chối
+  `mb@evil-mbbank.com` và `mbbank.com.vn.evil.com`. Nguồn lạ không vào DB.
+- **Restore từ chối backup có `schema_version` mới hơn app** và giữ nguyên
+  `device_id` của máy đích; xóa theo allowlist bảng thay vì `DELETE` toàn bộ.
+
+## Quyết định còn mở
+
+1. **Frontend**: SvelteKit + Tailwind + shadcn-svelte (plan-v3 đề xuất) hay
+   React + Mantine? Cần chốt trước khi làm `apps/windows`.
+2. **Tên publish**: `xu` đã có trên crates.io; cần tên khác nếu publish crate.
+3. **Recovery key cho backup**: chỉ mật khẩu, hay thêm recovery key 24 từ?
+   Hiện tại: chỉ mật khẩu, đã cảnh báo mất mật khẩu = mất backup.
+4. **Windows Hello**: dùng cho mở khóa UI hay chỉ xác nhận thao tác nhạy cảm?

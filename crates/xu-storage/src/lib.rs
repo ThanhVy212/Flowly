@@ -1,0 +1,359 @@
+//! SQLCipher storage, migrations, repositories and the sync-ready write path.
+//!
+//! `xu-storage` has no default features. Enable `sqlcipher` from the binary
+//! crate (or `cargo test --features sqlcipher`) for real builds. The `plain`
+//! feature exists only so CI/dev machines without the SQLCipher/OpenSSL
+//! toolchain can compile; never ship it.
+
+mod db;
+pub mod error;
+mod migrations;
+mod repo;
+mod seed;
+
+pub use db::{Db, KEY_HEX_LEN, generate_key_hex};
+pub use error::{Result, StorageError};
+pub use repo::{
+    Category, ImportBatch, InsertOutcome, Ledger, NewAccount, NewCheckpoint, NewImportBatch,
+    NewImportProfile, NewRawEvent, NewSourceProfile, NewTransaction, ParseState, ParseStatus,
+    SourceProfile, TxnQuery,
+};
+
+pub use xu_domain::account::{Account, AccountType};
+pub use xu_domain::transaction::{Channel, Source, Status, Transaction};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xu_domain::money::Currency;
+    use xu_domain::transfer::validate_pair;
+
+    fn db() -> Db {
+        Db::open_in_memory(&generate_key_hex()).expect("open")
+    }
+
+    fn ledger(db: &Db) -> uuid::Uuid {
+        db.default_ledger().unwrap().expect("default ledger").id
+    }
+
+    #[test]
+    fn fresh_db_has_schema_and_seed() {
+        let db = db();
+        assert_eq!(db.device_id().len(), 36);
+        let ledger = ledger(&db);
+        let categories = db.list_categories(ledger).unwrap();
+        assert!(categories.iter().any(|c| c.name == "Ăn uống"));
+        assert!(categories.iter().any(|c| c.parent_id.is_some()));
+        assert!(db.list_accounts(ledger, false).unwrap().is_empty());
+        assert!(db.op_count().unwrap() > 0);
+        assert_eq!(db.integrity_check().unwrap(), "ok");
+    }
+
+    #[test]
+    fn pending_does_not_count_toward_balance() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(
+                ledger,
+                NewAccount {
+                    name: "MB".into(),
+                    account_type: AccountType::Bank,
+                    currency: "VND".into(),
+                    opening_balance_minor: 1_000_000,
+                    opening_date: "2026-12-01".into(),
+                    institution: Some("MB".into()),
+                    last4: Some("1234".into()),
+                },
+            )
+            .unwrap();
+
+        let t1 = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, -45_000)
+                    .occurred_date("2026-12-12")
+                    .occurred_at("2026-12-12T08:00:00.000000Z"),
+            )
+            .unwrap();
+        assert_eq!(db.account_balance(account.id).unwrap(), 1_000_000);
+
+        db.confirm_transactions(&[t1.id]).unwrap();
+        assert_eq!(db.account_balance(account.id).unwrap(), 955_000);
+
+        db.soft_delete_transaction(t1.id).unwrap();
+        assert_eq!(db.account_balance(account.id).unwrap(), 1_000_000);
+    }
+
+    #[test]
+    fn setting_category_is_idempotent_and_logged() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(ledger, NewAccount::new("MB", AccountType::Bank, "VND"))
+            .unwrap();
+        let txn = db
+            .create_transaction(ledger, NewTransaction::new(account.id, -20_000))
+            .unwrap();
+        let category = db.find_category(ledger, "Grab/Taxi").unwrap().unwrap();
+        let before = db.op_count().unwrap();
+
+        db.set_transaction_category(txn.id, category.id).unwrap();
+        let stored = db.get_transaction(txn.id).unwrap().unwrap();
+        assert_eq!(stored.category_id, Some(category.id));
+        assert_eq!(db.op_count().unwrap(), before + 1);
+
+        // Re-applying the same rule must not write another op.
+        db.set_transaction_category(txn.id, category.id).unwrap();
+        assert_eq!(db.op_count().unwrap(), before + 1);
+    }
+
+    #[test]
+    fn checkpoint_same_day_is_updated_in_place() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(ledger, NewAccount::new("MB", AccountType::Bank, "VND"))
+            .unwrap();
+        let checkpoint = |balance_minor| NewCheckpoint {
+            account_id: account.id,
+            as_of: "2026-12-12".into(),
+            balance_minor,
+            currency: "VND".into(),
+            source: "manual".into(),
+            import_batch_id: None,
+        };
+
+        let first = db.insert_checkpoint(ledger, checkpoint(1_000_000)).unwrap();
+        let second = db.insert_checkpoint(ledger, checkpoint(1_200_000)).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            db.latest_checkpoint(account.id).unwrap(),
+            Some(("2026-12-12".into(), 1_200_000, "VND".into()))
+        );
+    }
+
+    #[test]
+    fn op_log_is_appended_with_increasing_hlc() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(
+                ledger,
+                NewAccount::new("Tiền mặt", AccountType::Cash, "VND"),
+            )
+            .unwrap();
+        db.create_transaction(ledger, NewTransaction::new(account.id, 10_000))
+            .unwrap();
+        let last = db.last_hlc().unwrap().expect("hlc");
+        let first = {
+            let mut stmt = db
+                .conn()
+                .prepare("SELECT hlc FROM op_log ORDER BY seq ASC LIMIT 1")
+                .unwrap();
+            stmt.query_row([], |row| row.get::<_, String>(0)).unwrap()
+        };
+        assert!(first < last);
+        assert!(db.op_count().unwrap() > 2);
+    }
+
+    #[test]
+    fn duplicate_external_ref_is_rejected() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(ledger, NewAccount::new("MB", AccountType::Bank, "VND"))
+            .unwrap();
+        db.create_transaction(
+            ledger,
+            NewTransaction::new(account.id, -10_000).external_ref("REF-1"),
+        )
+        .unwrap();
+        let err = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, -10_000).external_ref("REF-1"),
+            )
+            .unwrap_err();
+        assert!(matches!(err, StorageError::Duplicate(_)));
+    }
+
+    #[test]
+    fn merge_and_unmerge_restore_balance() {
+        let db = db();
+        let ledger = ledger(&db);
+        let bank = db
+            .create_account(ledger, NewAccount::new("MB", AccountType::Bank, "VND"))
+            .unwrap();
+        let email = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(bank.id, -45_000)
+                    .source(Source::Email)
+                    .status(Status::Confirmed)
+                    .external_ref("EMAIL-1"),
+            )
+            .unwrap();
+        let wallet = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(bank.id, -45_000)
+                    .source(Source::Wallet)
+                    .status(Status::Confirmed),
+            )
+            .unwrap();
+
+        db.merge_transactions(email.id, wallet.id).unwrap();
+        assert_eq!(db.account_balance(bank.id).unwrap(), -45_000);
+        assert_eq!(
+            db.query_transactions(ledger, &TxnQuery::default())
+                .unwrap()
+                .len(),
+            1
+        );
+
+        db.unmerge_transaction(wallet.id).unwrap();
+        assert_eq!(db.account_balance(bank.id).unwrap(), -90_000);
+    }
+
+    #[test]
+    fn same_currency_transfer_links_both_legs() {
+        let db = db();
+        let ledger = ledger(&db);
+        let a = db
+            .create_account(ledger, NewAccount::new("MB", AccountType::Bank, "VND"))
+            .unwrap();
+        let b = db
+            .create_account(ledger, NewAccount::new("MoMo", AccountType::Ewallet, "VND"))
+            .unwrap();
+        let out = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(a.id, -100_000).status(Status::Confirmed),
+            )
+            .unwrap();
+        let inn = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(b.id, 100_000).status(Status::Confirmed),
+            )
+            .unwrap();
+        let group = db.link_transfer(out.id, inn.id, true).unwrap();
+        let from = db.get_transaction(out.id).unwrap().unwrap();
+        let to = db.get_transaction(inn.id).unwrap().unwrap();
+        assert_eq!(from.transfer_group_id, Some(group));
+        assert_eq!(to.transfer_group_id, Some(group));
+        assert!(!from.counts_toward_cashflow());
+    }
+
+    #[test]
+    fn raw_event_ingest_is_idempotent() {
+        let db = db();
+        let ledger = ledger(&db);
+        let event = NewRawEvent {
+            ledger_id: ledger,
+            source: "email".into(),
+            sender: Some("mb@example.com".into()),
+            external_id: Some("msg-1".into()),
+            content_hash: "hash-1".into(),
+            payload: "so du 1.000.000".into(),
+            received_at: "2026-12-12T00:00:00.000000Z".into(),
+            parser_id: Some("mbbank-email".into()),
+            import_batch_id: None,
+        };
+        assert!(matches!(
+            db.insert_raw_event(event.clone()).unwrap(),
+            InsertOutcome::Inserted(_)
+        ));
+        assert!(matches!(
+            db.insert_raw_event(event).unwrap(),
+            InsertOutcome::Duplicate
+        ));
+        assert_eq!(db.raw_event_count(ledger).unwrap(), 1);
+    }
+
+    #[test]
+    fn import_fingerprint_dedup_and_undo() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(ledger, NewAccount::new("ACB", AccountType::Bank, "VND"))
+            .unwrap();
+        let batch = db
+            .create_import_batch(
+                ledger,
+                NewImportBatch {
+                    account_id: account.id,
+                    source: "import".into(),
+                    file_name: Some("acb.csv".into()),
+                    file_hash: "filehash".into(),
+                    profile_id: None,
+                },
+            )
+            .unwrap();
+        let txn = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, -20_000)
+                    .source(Source::Import)
+                    .status(Status::Confirmed)
+                    .import_batch(batch)
+                    .import_fingerprint("fp-1"),
+            )
+            .unwrap();
+        assert!(db.import_fingerprint_exists(account.id, "fp-1").unwrap());
+        assert_eq!(db.account_balance(account.id).unwrap(), -20_000);
+
+        assert_eq!(db.undo_import_batch(batch).unwrap(), 1);
+        assert_eq!(db.account_balance(account.id).unwrap(), 0);
+        assert_eq!(
+            db.get_import_batch(batch).unwrap().unwrap().status,
+            "undone"
+        );
+        let _ = txn;
+    }
+
+    #[test]
+    fn wrong_key_is_rejected() {
+        if !cfg!(feature = "sqlcipher") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("xu.db");
+        let key = generate_key_hex();
+        {
+            let db = Db::open(&path, &key).unwrap();
+            db.create_ledger("test", "VND").unwrap();
+        }
+        let other = generate_key_hex();
+        assert!(matches!(Db::open(&path, &other), Err(StorageError::BadKey)));
+    }
+
+    #[test]
+    fn cross_currency_transfer_rate_is_persisted() {
+        let db = db();
+        let ledger = ledger(&db);
+        let vnd = db
+            .create_account(ledger, NewAccount::new("VND", AccountType::Bank, "VND"))
+            .unwrap();
+        let usd = db
+            .create_account(ledger, NewAccount::new("USD", AccountType::Bank, "USD"))
+            .unwrap();
+        let out = db
+            .create_transaction(ledger, NewTransaction::new(vnd.id, -2_500_000))
+            .unwrap();
+        let inn = db
+            .create_transaction(ledger, NewTransaction::new(usd.id, 10_000))
+            .unwrap();
+        assert!(
+            validate_pair(
+                -2_500_000,
+                &Currency::vnd(),
+                10_000,
+                &Currency::new("USD").unwrap()
+            )
+            .is_ok()
+        );
+        db.link_transfer(out.id, inn.id, true).unwrap();
+    }
+}

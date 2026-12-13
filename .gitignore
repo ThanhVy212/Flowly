@@ -1,0 +1,34 @@
+# Rust / build
+/target/
+**/*.rs.bk
+
+# Database, keys, backups — never committed
+*.db
+*.db-wal
+*.db-shm
+*.key
+*.xubk
+*.xubk.tmp
+
+# Real samples must stay outside the repo (see packs/vn/README.md)
+packs/vn/tests/real/
+
+# Local config / secrets
+.env
+.env.*
+*.local
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+desktop.ini
+
+# Node / Tauri (when apps/windows exists)
+node_modules/
+apps/windows/dist/
+apps/windows/src-tauri/target/
+
+# Logs
+*.log

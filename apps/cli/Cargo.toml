@@ -1,0 +1,31 @@
+[package]
+name = "xu-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "xu"
+path = "src/main.rs"
+
+[dependencies]
+xu-analytics = { workspace = true }
+xu-backup = { workspace = true }
+xu-categorize = { workspace = true }
+xu-domain = { workspace = true }
+xu-ingest = { workspace = true }
+xu-storage = { workspace = true }
+
+anyhow = { workspace = true }
+clap = { workspace = true }
+dirs = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true }
+toml = { workspace = true }
+uuid = { workspace = true }
+
+[features]
+default = ["sqlcipher"]
+sqlcipher = ["xu-storage/sqlcipher", "xu-backup/sqlcipher", "xu-ingest/sqlcipher"]
+plain = ["xu-storage/plain", "xu-backup/plain", "xu-ingest/plain"]

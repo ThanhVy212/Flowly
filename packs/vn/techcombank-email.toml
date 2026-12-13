@@ -1,0 +1,25 @@
+# Techcombank — email transaction notices
+#
+# status = "unverified": patterns are hypotheses (plan-v3 §4.1). Replace with
+# templates validated against masked real samples in Phase 0.
+
+id = "techcombank-email"
+source = "email"
+version = 1
+status = "unverified"
+senders = ["techcombank.com.vn", "tcb.com.vn"]
+
+[[pattern]]
+name = "debit"
+direction = "out"
+regex = '''(?:S[ốo] ti[ềe]n giao d[ịi]ch|Số tiền GD|Amount)[:\s]*-?(?P<amount>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).*?(?:S[ốo] d[ưu]|Balance)[^0-9]{0,40}(?P<balance_after>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).*?(?:N[ộo]i dung|Description|Di[ễe]n gi[ảa]i)[:\s]*(?P<content>[^\n<]+).*?(?:M[ãa] giao d[ịi]ch|Reference)[:\s]*(?P<reference>[A-Z0-9]{6,})'''
+
+[[pattern]]
+name = "credit"
+direction = "in"
+regex = '''(?:ghi C[óo]|GHI CO|nh[ậa]n ti[ềe]n)[^\d]{0,40}(?P<amount>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).*?(?:S[ốo] d[ưu]|Balance)[^0-9]{0,40}(?P<balance_after>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).*?(?:N[ộo]i dung|Description|Di[ễe]n gi[ảa]i)[:\s]*(?P<content>[^\n<]+)'''
+
+[[pattern]]
+name = "card"
+direction = "out"
+regex = '''(?:th[ẻe]|card)\s+(?:\*+)?(?P<last4>\d{4}).{0,200}?(?P<amount>[\d.,]+)\s*(?:VND|VN[ĐD]|đ).{0,400}?(?:M[ãa] giao d[ịi]ch|Reference)[:\s]*(?P<reference>[A-Z0-9]{6,})'''

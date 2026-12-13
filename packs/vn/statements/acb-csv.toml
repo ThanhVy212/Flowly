@@ -1,0 +1,20 @@
+# ACB — CSV statement exported from internet banking.
+#
+# Verified against the file published as a *synthetic* example in
+# `tests/synthetic/acb-statement.csv`, not yet against a real export. Column
+# names are guessed; adjust them to the real header before trusting this.
+#
+# Header (hypothesis): Ngày,Diễn giải,Ghi nợ,Ghi có,Số dư,Mã GD
+
+bank = "ACB"
+delimiter = ","
+skip_rows = 0
+amount_convention = "debit_credit"
+
+[columns]
+date = "Ngày"
+description = "Diễn giải"
+debit = "Ghi nợ"
+credit = "Ghi có"
+balance = "Số dư"
+reference = "Mã GD"

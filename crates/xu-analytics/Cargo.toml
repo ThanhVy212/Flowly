@@ -1,0 +1,21 @@
+[package]
+name = "xu-analytics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+xu-domain = { workspace = true }
+xu-storage = { workspace = true }
+
+[features]
+default = []
+sqlcipher = ["xu-storage/sqlcipher"]
+plain = ["xu-storage/plain"]
