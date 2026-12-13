@@ -54,6 +54,14 @@ impl Db {
             }
         }
 
+        // Force the key check before anything that reads the file. `PRAGMA key`
+        // itself does not verify the key; the first read does (wrong key ->
+        // "file is not a database").
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(map_key_error)?;
+
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;
@@ -61,12 +69,6 @@ impl Db {
         )?;
         // WAL on files; in-memory silently stays 'memory'.
         conn.pragma_update(None, "journal_mode", "WAL")?;
-
-        // Force the key check before anything else (wrong key -> NotADatabase).
-        conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .map_err(map_key_error)?;
 
         migrations::apply(&conn)?;
 
