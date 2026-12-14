@@ -80,14 +80,22 @@ cargo test -p xu-backup --features plain
   và `cargo build -p xu-windows --features custom-protocol` (nhúng asset, chạy
   độc lập không cần Vite). Phải dùng `crate-type = ["rlib"]` thay vì `cdylib`,
   nếu không MinGW báo `export ordinal too large` (giới hạn 65.535 export/DLL).
+  Lưu ý: `rustup` vẫn để MSVC làm default, nên phải đặt
+  `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu` (hoặc dùng `cargo +...gnu`)
+  cho cả `cargo` và Tauri CLI.
 - Đã kiểm chứng chuỗi thật trên DB mới: app tạo DB + khóa, hiển thị
   `SQLCipher 4.21.0 community`; tạo tài khoản "Vietcombank" (số dư đầu kỳ
   5.000.000 ₫); nhập giao dịch −45.000 ₫ ở trạng thái chờ duyệt; duyệt qua UI →
   "Đã duyệt 1 giao dịch". Sau đó CLI đọc cùng DB: số dư 4.955.000 ₫, chi
   45.000 ₫, 0 chờ duyệt, `doctor` = `integrity: ok`.
 - Header DB tạo bởi UI không có magic `SQLite format 3` (đã mã hóa thật).
-- **Chưa test qua UI**: hộp thoại chọn file (import sao kê) và hộp thoại lưu
-  backup — cần thao tác tay; phần lõi của hai luồng này đã có test + CLI.
+- Nhập sao kê qua UI với CSV mẫu 4 dòng + `packs/vn/statements/acb-csv.toml`:
+  xem trước báo "4 dòng đọc được, 0 lỗi, encoding utf-8"; nhập thật báo "4 mới,
+  0 trùng, 0 lỗi", số chờ duyệt từ 0 → 4.
+- Tạo backup qua UI (mật khẩu 12+ ký tự): báo "Đã tạo backup: 5 giao dịch"; CLI
+  `backup verify` xác nhận `.xubk` hợp lệ (Argon2id, XChaCha20, 5 giao dịch).
+- **Chưa test**: hộp thoại chọn file/lưu file của Windows (đã nhập đường dẫn
+  thẳng vào ô để test); bấm thử bằng tay sẽ kiểm tra nốt phần này.
 - **Chưa làm**: build release/NSIS, icon thật, DPAPI cho khóa.
 
 ## 3. Chưa chứng minh (và vì sao)
@@ -98,7 +106,7 @@ cargo test -p xu-backup --features plain
 | MoMo | 1 file export thật + định dạng | chưa có parser |
 | Excel/PDF sao kê | mẫu thật + thư viện | hiện chỉ CSV |
 | IMAP/OAuth | tài khoản email + quyết định lưu token | chưa tự động lấy email |
-| UI: import/backup qua hộp thoại | thao tác tay + file mẫu | hai nút này chưa được bấm thử end-to-end |
+| UI: hộp thoại chọn file | thao tác tay trên hộp thoại Windows | import/backup đã chạy khi nhập đường dẫn trực tiếp |
 | Build phát hành | MSVC + ký số (tùy chọn) | bản GNU chỉ để dev; NSIS chưa chạy |
 | Crash safety | test giả lập kill -9 | mới dựa trên transaction/WAL |
 | `cargo audit`/CI | cấu hình CI | chưa quét lỗ hổng định kỳ |

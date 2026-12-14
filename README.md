@@ -84,14 +84,27 @@ cargo build -p xu-windows --features custom-protocol
 target\debug\xu-windows.exe
 ```
 
+Trên máy chỉ có toolchain GNU (MSVC là default nhưng chưa cài), phải chỉ định
+toolchain cho cả cargo và Tauri CLI — nếu không sẽ lỗi link MSVC:
+
+```powershell
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
+$env:PERL5LIB = ""
+$env:Path = "C:\msys64\usr\bin;C:\Strawberry\c\bin;$env:USERPROFILE\.cargo\bin;C:\mingw64\bin;$env:TEMP\xubin;$env:Path"
+npm run tauri dev
+# hoặc: cargo run -p xu-windows   (đã có RUSTUP_TOOLCHAIN ở trên)
+```
+
 `custom-protocol` là feature của app: nhúng `build/` vào binary thay vì trỏ
 `devUrl` (debug build mặc định luôn trỏ Vite). `npm run tauri dev` /
 `npm run tauri build` tự bật feature này.
 
 DB mặc định `%APPDATA%\xu\xu.db` (đổi bằng `XU_DB`), khóa `xu.key` nằm cạnh DB.
 Đã kiểm chứng trên máy này: mở UI tạo DB mã hóa (SQLCipher 4.21.0), tạo tài
-khoản, nhập giao dịch chờ duyệt, duyệt giao dịch; sau đó CLI đọc đúng cùng DB
-(số dư 4.955.000 ₫, 0 chờ duyệt). Ảnh chụp màn hình chỉ để kiểm tra nội bộ.
+khoản, nhập giao dịch chờ duyệt, duyệt giao dịch; nhập sao kê CSV mẫu qua UI
+(4 dòng, 0 trùng) và tạo backup `.xubk` từ UI — CLI `backup verify` xác nhận hợp
+lệ. Sau đó CLI đọc đúng cùng DB (số dư 4.955.000 ₫). Còn **chưa bấm thử** hộp
+thoại chọn/lưu file của Windows.
 
 Lưu ý khi build bằng GNU: `src-tauri/Cargo.toml` dùng `crate-type = ["rlib"]`
 (không `cdylib`) vì MinGW chặn DLL quá 65.535 export
