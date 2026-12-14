@@ -1,0 +1,780 @@
+//! Tauri 2 backend for the Xu desktop UI.
+//!
+//! The UI is a thin layer: every command maps to the same core crates used by
+//! the `xu` CLI, so behaviour (dedup, op-log, backup) stays identical.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::Mutex;
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Serialize;
+use tauri::State;
+use uuid::Uuid;
+
+use xu_analytics::{account_balances, cashflow, net_worth, pending_summary, top_categories};
+use xu_categorize::{RuleInput, build_default_rules, matching_rule};
+use xu_domain::account::AccountType;
+use xu_domain::money::Currency;
+use xu_domain::timeutil::now_local_date_string;
+use xu_domain::transaction::Status;
+use xu_ingest::amount::parse_amount_minor;
+use xu_ingest::service::Ingestor;
+use xu_ingest::statement::{StatementProfile, read_statement_file};
+use xu_storage::{Db, Ledger, NewAccount, NewTransaction, TxnQuery};
+
+const KEY_ENV: &str = "XU_DB_KEY";
+const BACKUP_PASSWORD_MIN: usize = 12;
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+struct Backend {
+    db: Db,
+    ledger: Ledger,
+    path: PathBuf,
+}
+
+struct AppState {
+    backend: Mutex<Option<Backend>>,
+    startup_error: Option<String>,
+}
+
+impl AppState {
+    fn new() -> Self {
+        match open_backend() {
+            Ok(backend) => Self {
+                backend: Mutex::new(Some(backend)),
+                startup_error: None,
+            },
+            Err(error) => Self {
+                backend: Mutex::new(None),
+                startup_error: Some(format!("{error:#}")),
+            },
+        }
+    }
+}
+
+fn with_db<T>(
+    state: &State<'_, AppState>,
+    action: impl FnOnce(&Db, &Ledger, &Path) -> Result<T>,
+) -> std::result::Result<T, String> {
+    let guard = state
+        .backend
+        .lock()
+        .map_err(|_| "trạng thái DB bị khoá (poisoned)".to_string())?;
+    let backend = guard.as_ref().ok_or_else(|| {
+        state
+            .startup_error
+            .clone()
+            .unwrap_or_else(|| "chưa mở được cơ sở dữ liệu".to_string())
+    })?;
+    action(&backend.db, &backend.ledger, &backend.path).map_err(|error| format!("{error:#}"))
+}
+
+// ---------------------------------------------------------------------------
+// Database / key handling (same layout as the CLI)
+// ---------------------------------------------------------------------------
+
+fn default_db_path() -> Result<PathBuf> {
+    if let Ok(path) = std::env::var("XU_DB") {
+        return Ok(PathBuf::from(path));
+    }
+    let base = dirs::data_dir().ok_or_else(|| anyhow!("không xác định được thư mục dữ liệu"))?;
+    Ok(base.join("xu").join("xu.db"))
+}
+
+fn key_file(db_path: &Path) -> PathBuf {
+    // Must match `apps/cli`: `xu.db` -> `xu.key`.
+    db_path.with_extension("key")
+}
+
+fn validate_key(key: &str) -> Result<String> {
+    if key.len() != xu_storage::KEY_HEX_LEN || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!(
+            "khoá DB phải là {} ký tự hex (XU_DB_KEY hoặc file .key)",
+            xu_storage::KEY_HEX_LEN
+        );
+    }
+    Ok(key.to_ascii_lowercase())
+}
+
+fn load_or_create_key(db_path: &Path) -> Result<String> {
+    if let Ok(key) = std::env::var(KEY_ENV) {
+        return validate_key(key.trim());
+    }
+    let path = key_file(db_path);
+    match fs::read_to_string(&path) {
+        Ok(text) => validate_key(text.trim()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if db_path.exists() && fs::metadata(db_path).map(|m| m.len()).unwrap_or(0) > 0 {
+                bail!(
+                    "có DB nhưng thiếu khoá {}. Không tự tạo khoá mới vì sẽ không mở được dữ liệu cũ.",
+                    path.display()
+                );
+            }
+            let key = xu_storage::generate_key_hex();
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&path, &key)?;
+            Ok(key)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn open_backend() -> Result<Backend> {
+    let db_path = default_db_path()?;
+    if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let key = load_or_create_key(&db_path)?;
+    let db = Db::open(&db_path, &key)?;
+    let ledger = db
+        .default_ledger()?
+        .ok_or_else(|| anyhow!("DB chưa có ledger mặc định"))?;
+    Ok(Backend {
+        db,
+        ledger,
+        path: db_path,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountDto {
+    id: String,
+    name: String,
+    account_type: String,
+    currency: String,
+    opening_minor: i64,
+    balance_minor: i64,
+    pending_count: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TxnDto {
+    id: String,
+    account_id: String,
+    account_name: String,
+    currency: String,
+    amount_minor: i64,
+    occurred_date: String,
+    note: Option<String>,
+    status: String,
+    category: Option<String>,
+    flag: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CategoryDto {
+    id: String,
+    name: String,
+    kind: String,
+    parent_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusDto {
+    db_path: String,
+    ledger_name: String,
+    device_id: String,
+    cipher: Option<String>,
+    schema_version: i64,
+    pending_count: i64,
+    backup_stale: bool,
+    last_backup_at: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TotalsDto {
+    currency: String,
+    balance_minor: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CashflowDto {
+    currency: String,
+    income_minor: i64,
+    expense_minor: i64,
+    net_minor: i64,
+    transaction_count: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopCategoryDto {
+    name: String,
+    total_minor: i64,
+    transaction_count: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SummaryDto {
+    accounts: Vec<AccountDto>,
+    totals: Vec<TotalsDto>,
+    cashflow: CashflowDto,
+    top: Vec<TopCategoryDto>,
+    pending_count: i64,
+    from: String,
+    to: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewRowDto {
+    line: usize,
+    occurred_date: String,
+    amount_minor: i64,
+    description: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RowErrorDto {
+    line: usize,
+    message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportPreviewDto {
+    rows: Vec<PreviewRowDto>,
+    errors: Vec<RowErrorDto>,
+    detected_encoding: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportReportDto {
+    batch_id: String,
+    inserted: usize,
+    skipped_duplicates: usize,
+    failed: usize,
+    detected_encoding: String,
+    row_errors: Vec<RowErrorDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupInfoDto {
+    created_at: String,
+    transaction_count: i64,
+    pending_count: i64,
+    totals_minor: Vec<(String, i64)>,
+}
+
+// ---------------------------------------------------------------------------
+// Mapping helpers
+// ---------------------------------------------------------------------------
+
+fn account_dtos(db: &Db, ledger_id: Uuid) -> Result<Vec<AccountDto>> {
+    let accounts = db.list_accounts(ledger_id, true)?;
+    let balances = account_balances(db.conn(), ledger_id)?;
+    let mut out = Vec::with_capacity(balances.len());
+    for balance in balances {
+        let account_type = accounts
+            .iter()
+            .find(|account| account.id == balance.account_id)
+            .map(|account| account.account_type.as_str().to_string())
+            .unwrap_or_else(|| "bank".to_string());
+        out.push(AccountDto {
+            id: balance.account_id.to_string(),
+            name: balance.name,
+            account_type,
+            currency: balance.currency,
+            opening_minor: balance.opening_minor,
+            balance_minor: balance.balance_minor,
+            pending_count: balance.pending_transactions,
+        });
+    }
+    Ok(out)
+}
+
+fn txn_dtos(
+    db: &Db,
+    ledger_id: Uuid,
+    txns: &[xu_domain::transaction::Transaction],
+) -> Result<Vec<TxnDto>> {
+    let accounts: HashMap<Uuid, String> = db
+        .list_accounts(ledger_id, true)?
+        .into_iter()
+        .map(|account| (account.id, account.name))
+        .collect();
+    let categories: HashMap<Uuid, String> = db
+        .list_categories(ledger_id)?
+        .into_iter()
+        .map(|category| (category.id, category.name))
+        .collect();
+
+    Ok(txns
+        .iter()
+        .map(|txn| TxnDto {
+            id: txn.id.to_string(),
+            account_id: txn.account_id.to_string(),
+            account_name: accounts
+                .get(&txn.account_id)
+                .cloned()
+                .unwrap_or_else(|| "(tài khoản đã xoá)".to_string()),
+            currency: txn.currency.clone(),
+            amount_minor: txn.amount_minor,
+            occurred_date: txn.occurred_date.clone(),
+            note: txn.note.clone(),
+            status: txn.status.as_str().to_string(),
+            category: txn.category_id.and_then(|id| categories.get(&id).cloned()),
+            flag: match (txn.merged_into_id, txn.suspected_duplicate_of) {
+                (Some(_), _) => Some("đã gộp".to_string()),
+                (_, Some(_)) => Some("nghi trùng".to_string()),
+                _ => None,
+            },
+        })
+        .collect())
+}
+
+fn parse_uuid(raw: &str) -> Result<Uuid> {
+    Uuid::parse_str(raw).with_context(|| format!("id không hợp lệ: {raw:?}"))
+}
+
+fn account_currency(db: &Db, account_id: Uuid) -> Result<Currency> {
+    let account = db
+        .get_account(account_id)?
+        .ok_or_else(|| anyhow!("không thấy tài khoản {account_id}"))?;
+    Ok(Currency::new(&account.currency)?)
+}
+
+fn load_profile(path: &str) -> Result<StatementProfile> {
+    let text =
+        fs::read_to_string(path).with_context(|| format!("không đọc được profile {path}"))?;
+    toml::from_str(&text).with_context(|| format!("profile TOML lỗi: {path}"))
+}
+
+fn auto_categorize(db: &Db, ledger_id: Uuid) -> Result<usize> {
+    let rules = build_default_rules(|name| {
+        db.find_category(ledger_id, name)
+            .ok()
+            .flatten()
+            .map(|category| category.id)
+    });
+    if rules.is_empty() {
+        return Ok(0);
+    }
+    let txns = db.query_transactions(
+        ledger_id,
+        &TxnQuery {
+            limit: 100_000,
+            ..Default::default()
+        },
+    )?;
+    let mut applied = 0;
+    for txn in txns {
+        if txn.category_id.is_some() || txn.amount_minor >= 0 {
+            continue;
+        }
+        let input = RuleInput::new(txn.note.as_deref().unwrap_or(""), txn.amount_minor);
+        if let Some(rule) = matching_rule(&rules, &input) {
+            db.set_transaction_category(txn.id, rule.category_id)?;
+            applied += 1;
+        }
+    }
+    Ok(applied)
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn status(state: State<'_, AppState>) -> std::result::Result<StatusDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let pending_count = pending_summary(db.conn(), ledger.id)?;
+        let cipher = db.cipher_version()?;
+        let last_backup_at: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = 'last_backup_at'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        Ok(StatusDto {
+            db_path: default_db_path()?.display().to_string(),
+            ledger_name: ledger.name.clone(),
+            device_id: db.device_id().to_string(),
+            cipher,
+            schema_version: db.schema_version()?,
+            pending_count,
+            backup_stale: xu_backup::backup_is_stale(db, 7)?,
+            last_backup_at,
+        })
+    })
+}
+
+#[tauri::command]
+fn list_accounts(state: State<'_, AppState>) -> std::result::Result<Vec<AccountDto>, String> {
+    with_db(&state, |db, ledger, _| account_dtos(db, ledger.id))
+}
+
+#[tauri::command]
+fn list_categories(state: State<'_, AppState>) -> std::result::Result<Vec<CategoryDto>, String> {
+    with_db(&state, |db, ledger, _| {
+        Ok(db
+            .list_categories(ledger.id)?
+            .into_iter()
+            .map(|category| CategoryDto {
+                id: category.id.to_string(),
+                name: category.name,
+                kind: category.kind,
+                parent_id: category.parent_id.map(|id| id.to_string()),
+            })
+            .collect())
+    })
+}
+
+#[tauri::command]
+fn add_account(
+    state: State<'_, AppState>,
+    name: String,
+    account_type: String,
+    currency: String,
+    opening_balance: String,
+    institution: Option<String>,
+    last4: Option<String>,
+) -> std::result::Result<AccountDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("tên tài khoản không được rỗng");
+        }
+        let account_type = AccountType::from_str(account_type.trim())
+            .map_err(|_| anyhow!("loại tài khoản không hợp lệ: {account_type}"))?;
+        let currency_code = Currency::new(&currency)?;
+        let opening_minor = parse_amount_minor(opening_balance.trim(), &currency_code)
+            .ok_or_else(|| anyhow!("không đọc được số dư đầu kỳ: {opening_balance}"))?;
+        let account = db.create_account(
+            ledger.id,
+            NewAccount {
+                name: name.to_string(),
+                account_type,
+                currency: currency_code.code().to_string(),
+                opening_balance_minor: opening_minor,
+                opening_date: now_local_date_string(),
+                institution,
+                last4: last4.filter(|value| !value.trim().is_empty()),
+            },
+        )?;
+        Ok(AccountDto {
+            id: account.id.to_string(),
+            name: account.name,
+            account_type: account.account_type.as_str().to_string(),
+            currency: account.currency,
+            opening_minor,
+            balance_minor: opening_minor,
+            pending_count: 0,
+        })
+    })
+}
+
+#[tauri::command]
+fn add_transaction(
+    state: State<'_, AppState>,
+    account_id: String,
+    amount: String,
+    date: String,
+    note: Option<String>,
+    category_id: Option<String>,
+    confirm: bool,
+) -> std::result::Result<TxnDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let account_id = parse_uuid(&account_id)?;
+        let account = db
+            .get_account(account_id)?
+            .ok_or_else(|| anyhow!("không thấy tài khoản {account_id}"))?;
+        let currency = Currency::new(&account.currency)?;
+        let amount_minor = parse_amount_minor(amount.trim(), &currency)
+            .ok_or_else(|| anyhow!("không đọc được số tiền: {amount}"))?;
+        if amount_minor == 0 {
+            bail!("số tiền phải khác 0");
+        }
+        let date = if date.trim().is_empty() {
+            now_local_date_string()
+        } else {
+            date.trim().to_string()
+        };
+        let mut new = NewTransaction::new(account.id, amount_minor)
+            .occurred_date(date.clone())
+            .occurred_at(format!("{date}T00:00:00.000000Z"))
+            .status(if confirm {
+                Status::Confirmed
+            } else {
+                Status::Pending
+            });
+        if let Some(note) = note.filter(|value| !value.trim().is_empty()) {
+            new = new.note(note.trim().to_string());
+        }
+        if let Some(category_id) = category_id.filter(|value| !value.is_empty()) {
+            let category_id = parse_uuid(&category_id)?;
+            new = new.category(category_id);
+        }
+        let txn = db.create_transaction(ledger.id, new)?;
+        Ok(txn_dtos(db, ledger.id, &[txn])?.remove(0))
+    })
+}
+
+#[tauri::command]
+fn list_transactions(
+    state: State<'_, AppState>,
+    limit: u32,
+) -> std::result::Result<Vec<TxnDto>, String> {
+    with_db(&state, |db, ledger, _| {
+        let txns = db.query_transactions(
+            ledger.id,
+            &TxnQuery {
+                limit: limit.clamp(1, 500),
+                ..Default::default()
+            },
+        )?;
+        txn_dtos(db, ledger.id, &txns)
+    })
+}
+
+#[tauri::command]
+fn list_pending(
+    state: State<'_, AppState>,
+    limit: u32,
+) -> std::result::Result<Vec<TxnDto>, String> {
+    with_db(&state, |db, ledger, _| {
+        let txns = db.list_pending(ledger.id, limit.clamp(1, 500))?;
+        txn_dtos(db, ledger.id, &txns)
+    })
+}
+
+#[tauri::command]
+fn confirm_transactions(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> std::result::Result<usize, String> {
+    with_db(&state, |db, ledger, _| {
+        let ids = ids
+            .iter()
+            .map(|id| parse_uuid(id))
+            .collect::<Result<Vec<_>>>()?;
+        if ids.is_empty() {
+            bail!("chưa chọn giao dịch nào");
+        }
+        let confirmed = db.confirm_transactions(&ids)?;
+        let _ = ledger;
+        Ok(confirmed)
+    })
+}
+
+#[tauri::command]
+fn delete_transaction(state: State<'_, AppState>, id: String) -> std::result::Result<(), String> {
+    with_db(&state, |db, _, _| {
+        db.soft_delete_transaction(parse_uuid(&id)?)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn set_transaction_category(
+    state: State<'_, AppState>,
+    id: String,
+    category_id: String,
+) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let id = parse_uuid(&id)?;
+        let category_id = parse_uuid(&category_id)?;
+        if !db
+            .list_categories(ledger.id)?
+            .iter()
+            .any(|category| category.id == category_id)
+        {
+            bail!("danh mục không thuộc sổ này");
+        }
+        db.set_transaction_category(id, category_id)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn summary(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+) -> std::result::Result<SummaryDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let accounts = account_dtos(db, ledger.id)?;
+        let totals = net_worth(db.conn(), ledger.id)?
+            .into_iter()
+            .map(|(currency, balance_minor)| TotalsDto {
+                currency,
+                balance_minor,
+            })
+            .collect();
+        let flow = cashflow(db.conn(), ledger.id, &from, &to)?;
+        let top = top_categories(db.conn(), ledger.id, &from, &to, 5)?
+            .into_iter()
+            .map(|row| TopCategoryDto {
+                name: row.name,
+                total_minor: row.total_minor,
+                transaction_count: row.transaction_count,
+            })
+            .collect();
+        Ok(SummaryDto {
+            accounts,
+            totals,
+            cashflow: CashflowDto {
+                currency: flow.currency,
+                income_minor: flow.income_minor,
+                expense_minor: flow.expense_minor,
+                net_minor: flow.net_minor,
+                transaction_count: flow.transaction_count,
+            },
+            top,
+            pending_count: pending_summary(db.conn(), ledger.id)?,
+            from,
+            to,
+        })
+    })
+}
+
+#[tauri::command]
+fn import_preview(
+    state: State<'_, AppState>,
+    file: String,
+    account_id: String,
+    profile_path: String,
+) -> std::result::Result<ImportPreviewDto, String> {
+    with_db(&state, |db, _, _| {
+        let account_id = parse_uuid(&account_id)?;
+        let currency = account_currency(db, account_id)?;
+        let profile = load_profile(&profile_path)?;
+        let read = read_statement_file(Path::new(&file), &profile, &currency, account_id)?;
+        Ok(ImportPreviewDto {
+            rows: read
+                .rows
+                .iter()
+                .map(|row| PreviewRowDto {
+                    line: row.line,
+                    occurred_date: row.occurred_date.clone(),
+                    amount_minor: row.amount_minor,
+                    description: row.description.clone(),
+                })
+                .collect(),
+            errors: read
+                .errors
+                .iter()
+                .map(|error| RowErrorDto {
+                    line: error.line,
+                    message: error.message.clone(),
+                })
+                .collect(),
+            detected_encoding: read.detected_encoding.to_string(),
+        })
+    })
+}
+
+#[tauri::command]
+fn import_statement(
+    state: State<'_, AppState>,
+    file: String,
+    account_id: String,
+    profile_path: String,
+    confirm: bool,
+    categorize: bool,
+) -> std::result::Result<ImportReportDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let account_id = parse_uuid(&account_id)?;
+        let currency = account_currency(db, account_id)?;
+        let profile = load_profile(&profile_path)?;
+        let ingestor = Ingestor::new(db);
+        let summary = ingestor.import_statement_file(
+            ledger.id,
+            account_id,
+            Path::new(&file),
+            &profile,
+            &currency,
+            confirm,
+        )?;
+        if categorize {
+            auto_categorize(db, ledger.id)?;
+        }
+        Ok(ImportReportDto {
+            batch_id: summary.batch_id.to_string(),
+            inserted: summary.inserted,
+            skipped_duplicates: summary.skipped_duplicates,
+            failed: summary.failed,
+            detected_encoding: summary.detected_encoding,
+            row_errors: summary
+                .row_errors
+                .iter()
+                .map(|error| RowErrorDto {
+                    line: error.line,
+                    message: error.message.clone(),
+                })
+                .collect(),
+        })
+    })
+}
+
+#[tauri::command]
+fn create_backup(
+    state: State<'_, AppState>,
+    file: String,
+    password: String,
+) -> std::result::Result<BackupInfoDto, String> {
+    with_db(&state, |db, _, _| {
+        if password.chars().count() < BACKUP_PASSWORD_MIN {
+            bail!("mật khẩu backup phải dài ít nhất {BACKUP_PASSWORD_MIN} ký tự");
+        }
+        let manifest = xu_backup::create_backup(db, &password, Path::new(&file))?;
+        Ok(BackupInfoDto {
+            created_at: manifest.created_at,
+            transaction_count: manifest.transaction_count,
+            pending_count: manifest.pending_count,
+            totals_minor: manifest.totals_minor,
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::new())
+        .invoke_handler(tauri::generate_handler![
+            status,
+            list_accounts,
+            list_categories,
+            add_account,
+            add_transaction,
+            list_transactions,
+            list_pending,
+            confirm_transactions,
+            delete_transaction,
+            set_transaction_category,
+            summary,
+            import_preview,
+            import_statement,
+            create_backup
+        ])
+        .run(tauri::generate_context!())
+        .expect("lỗi khi chạy Xu");
+}

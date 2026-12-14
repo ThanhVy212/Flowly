@@ -1,0 +1,255 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import {
+    addAccount,
+    getSummary,
+    isTauri,
+    listTransactions,
+    monthRange
+  } from '$lib/backend';
+  import { accountTypeLabel, formatMoney, formatSigned } from '$lib/format';
+  import { app, message } from '$lib/state.svelte';
+  import type { SummaryDto, TxnDto } from '$lib/types';
+
+  let summary = $state<SummaryDto | null>(null);
+  let recent = $state<TxnDto[]>([]);
+  let loading = $state(true);
+  let error = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+
+  let showAccountForm = $state(false);
+  let accountName = $state('');
+  let accountType = $state('bank');
+  let accountCurrency = $state('VND');
+  let opening = $state('0');
+  let last4 = $state('');
+  let savingAccount = $state(false);
+
+  async function load() {
+    loading = true;
+    error = null;
+    try {
+      const range = monthRange();
+      [summary, recent] = await Promise.all([
+        getSummary(range.from, range.to),
+        listTransactions(12)
+      ]);
+    } catch (err) {
+      error = message(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function submitAccount() {
+    if (!accountName.trim()) {
+      error = 'Nhập tên tài khoản.';
+      return;
+    }
+    savingAccount = true;
+    error = null;
+    notice = null;
+    try {
+      await addAccount({
+        name: accountName.trim(),
+        accountType,
+        currency: accountCurrency,
+        openingBalance: opening,
+        last4: last4.trim() || undefined
+      });
+      notice = `Đã tạo tài khoản ${accountName.trim()}.`;
+      accountName = '';
+      opening = '0';
+      last4 = '';
+      showAccountForm = false;
+      await load();
+      await app.refreshStatus();
+    } catch (err) {
+      error = message(err);
+    } finally {
+      savingAccount = false;
+    }
+  }
+
+  onMount(load);
+</script>
+
+{#if notice}
+  <div class="banner" style="background:#dcfce7;border-color:#bbf7d0;color:#166534">{notice}</div>
+{/if}
+{#if error}
+  <div class="banner error">{error}</div>
+{/if}
+
+<div class="cards">
+  <div class="card">
+    <div class="label">Tổng số dư</div>
+    {#if summary && summary.totals.length > 0}
+      {#each summary.totals as total (total.currency)}
+        <div class="value">{formatMoney(total.balanceMinor, total.currency)}</div>
+      {/each}
+    {:else}
+      <div class="value">—</div>
+    {/if}
+    <div class="hint">Chỉ tính giao dịch đã duyệt</div>
+  </div>
+  <div class="card">
+    <div class="label">Thu tháng này</div>
+    <div class="value pos">
+      {summary ? formatMoney(summary.cashflow.incomeMinor, summary.cashflow.currency) : '—'}
+    </div>
+    <div class="hint">{summary?.cashflow.transactionCount ?? 0} giao dịch thu + chi</div>
+  </div>
+  <div class="card">
+    <div class="label">Chi tháng này</div>
+    <div class="value neg">
+      {summary ? formatMoney(summary.cashflow.expenseMinor, summary.cashflow.currency) : '—'}
+    </div>
+    <div class="hint">Không tính chuyển khoản nội bộ</div>
+  </div>
+  <div class="card">
+    <div class="label">Chờ duyệt</div>
+    <div class="value">{summary?.pendingCount ?? 0}</div>
+    <div class="hint"><a href="/pending">Duyệt ngay →</a></div>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="row-flex" style="justify-content:space-between">
+    <div>
+      <h2>Tài khoản</h2>
+      <div class="sub">Số dư = số dư đầu kỳ + giao dịch đã duyệt.</div>
+    </div>
+    <button class="btn secondary small" onclick={() => (showAccountForm = !showAccountForm)}>
+      {showAccountForm ? 'Đóng' : '+ Thêm tài khoản'}
+    </button>
+  </div>
+
+  {#if showAccountForm}
+    <div class="form-grid" style="margin-bottom:16px">
+      <div class="field">
+        <label for="acc-name">Tên</label>
+        <input id="acc-name" bind:value={accountName} placeholder="MB Bank" />
+      </div>
+      <div class="field">
+        <label for="acc-type">Loại</label>
+        <select id="acc-type" bind:value={accountType}>
+          <option value="bank">Ngân hàng</option>
+          <option value="ewallet">Ví điện tử</option>
+          <option value="cash">Tiền mặt</option>
+          <option value="credit_card">Thẻ tín dụng</option>
+          <option value="savings">Tiết kiệm</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="acc-ccy">Tiền tệ</label>
+        <select id="acc-ccy" bind:value={accountCurrency}>
+          <option value="VND">VND</option>
+          <option value="USD">USD</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="acc-open">Số dư đầu kỳ</label>
+        <input id="acc-open" bind:value={opening} inputmode="decimal" placeholder="1.500.000" />
+      </div>
+      <div class="field">
+        <label for="acc-last4">4 số cuối (tuỳ chọn)</label>
+        <input id="acc-last4" bind:value={last4} maxlength="4" placeholder="1234" />
+      </div>
+    </div>
+    <button class="btn" onclick={submitAccount} disabled={savingAccount}>
+      {savingAccount ? 'Đang lưu…' : 'Lưu tài khoản'}
+    </button>
+  {/if}
+
+  {#if loading}
+    <div class="empty">Đang tải…</div>
+  {:else if !summary || summary.accounts.length === 0}
+    <div class="empty">Chưa có tài khoản. Thêm tài khoản đầu tiên để bắt đầu.</div>
+  {:else}
+    <table>
+      <thead>
+        <tr>
+          <th>Tài khoản</th>
+          <th>Loại</th>
+          <th class="num">Số dư</th>
+          <th class="num">Chờ duyệt</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each summary.accounts as account (account.id)}
+          <tr>
+            <td><strong>{account.name}</strong></td>
+            <td class="muted">{accountTypeLabel(account.accountType)}</td>
+            <td class="num">{formatMoney(account.balanceMinor, account.currency)}</td>
+            <td class="num">{account.pendingCount > 0 ? account.pendingCount : '—'}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+</section>
+
+<div style="display:grid;grid-template-columns:2fr 1fr;gap:20px">
+  <section class="panel">
+    <h2>Giao dịch gần đây</h2>
+    <div class="sub">Mới nhất trước; giao dịch chờ duyệt không tính vào số dư.</div>
+    {#if recent.length === 0}
+      <div class="empty">Chưa có giao dịch. <a href="/add">Nhập tay →</a></div>
+    {:else}
+      <table>
+        <thead>
+          <tr>
+            <th>Ngày</th>
+            <th>Nội dung</th>
+            <th>Tài khoản</th>
+            <th class="num">Số tiền</th>
+            <th>Trạng thái</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each recent as txn (txn.id)}
+            <tr>
+              <td class="muted nowrap">{txn.occurredDate}</td>
+              <td>
+                {txn.note || '(không ghi chú)'}
+                {#if txn.category}<div class="muted" style="font-size:12px">{txn.category}</div>{/if}
+              </td>
+              <td class="muted">{txn.accountName}</td>
+              <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>
+                {formatSigned(txn.amountMinor, txn.currency)}
+              </td>
+              <td>
+                <span class="badge {txn.status}">{txn.status === 'pending' ? 'Chờ duyệt' : 'Đã duyệt'}</span>
+                {#if txn.flag}<span class="badge flag" style="margin-left:4px">{txn.flag}</span>{/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  </section>
+
+  <section class="panel">
+    <h2>Top chi tiêu</h2>
+    <div class="sub">Tháng này, đã duyệt.</div>
+    {#if !summary || summary.top.length === 0}
+      <div class="empty">Chưa có dữ liệu.</div>
+    {:else}
+      <table>
+        <tbody>
+          {#each summary.top as row (row.name)}
+            <tr>
+              <td>{row.name}<div class="muted" style="font-size:11px">{row.transactionCount} giao dịch</div></td>
+              <td class="num">{formatMoney(row.totalMinor, summary.cashflow.currency)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  </section>
+</div>
+
+{#if !isTauri}
+  <p class="muted" style="font-size:12px">Dữ liệu trên là mẫu để xem bố cục.</p>
+{/if}

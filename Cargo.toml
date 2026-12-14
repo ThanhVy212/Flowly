@@ -8,6 +8,7 @@ members = [
   "crates/xu-analytics",
   "crates/xu-backup",
   "apps/cli",
+  "apps/windows/src-tauri",
 ]
 
 [workspace.package]

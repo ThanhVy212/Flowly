@@ -5,9 +5,10 @@ thủ công, nhập sao kê ngân hàng (CSV), đọc email/SMS giao dịch theo
 chống trùng giữa các nguồn, báo cáo thu/chi và **backup mã hóa có kiểm thử
 restore**. Kế hoạch gốc: [`plan-v3.md`](plan-v3.md).
 
-Trạng thái hiện tại: **Giai đoạn 1 (lõi + CLI) đã chạy được**, Giai đoạn 0 mới
-xong phần kỹ thuật. UI Tauri, IMAP, Excel/PDF và sync **chưa làm** (xem
-[`docs/phase-0-go-no-go.md`](docs/phase-0-go-no-go.md)).
+Trạng thái hiện tại: **Giai đoạn 1 (lõi + CLI) đã chạy được** và **khung UI
+Tauri 2 đã chạy thật trên máy này** (4 màn hình, DB SQLCipher). Giai đoạn 0 mới
+xong phần kỹ thuật. IMAP, Excel/PDF, sync và template sao kê thật **chưa làm**
+(xem [`docs/phase-0-go-no-go.md`](docs/phase-0-go-no-go.md)).
 
 ## Đã có gì
 
@@ -23,7 +24,7 @@ xong phần kỹ thuật. UI Tauri, IMAP, Excel/PDF và sync **chưa làm** (xem
 | Báo cáo: số dư, dòng tiền, top danh mục, theo tháng, lệch checkpoint | Xong |
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
-| Tauri 2 + SvelteKit UI | Chưa |
+| UI Tauri 2 + SvelteKit | Khung xong: 4 màn hình + backend Tauri gọi thẳng crate lõi; đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
 | IMAP/OAuth, Excel, PDF, MoMo export | Chưa |
 
 ## Build
@@ -60,6 +61,46 @@ phát hành):
 cargo test --no-default-features --features plain
 cargo build -p xu-cli --no-default-features --features plain
 ```
+
+## UI desktop (Tauri 2 + SvelteKit)
+
+Mã ở `apps/windows/` (SvelteKit 2 + Svelte 5, `adapter-static`) và
+`apps/windows/src-tauri/` (backend Rust gọi thẳng các crate lõi, nên chống trùng,
+op-log và backup hành xử y như CLI). Bốn màn hình: **Tổng quan**, **Nhập tay**,
+**Chờ duyệt**, **Nhập sao kê**, kèm panel backup ở sidebar.
+
+```powershell
+cd apps\windows
+npm install
+npm run check     # svelte-check: 0 lỗi / 0 cảnh báo
+npm run build     # SvelteKit -> apps\windows\build (Tauri nhúng thư mục này)
+
+# Cách 1 — dev: cần Vite ở cổng 1420
+npm run dev        # cửa sổ 1
+npm run tauri dev  # cửa sổ 2 (hoặc `cargo run -p xu-windows`)
+
+# Cách 2 — bản nhúng asset, không cần Vite
+cargo build -p xu-windows --features custom-protocol
+target\debug\xu-windows.exe
+```
+
+`custom-protocol` là feature của app: nhúng `build/` vào binary thay vì trỏ
+`devUrl` (debug build mặc định luôn trỏ Vite). `npm run tauri dev` /
+`npm run tauri build` tự bật feature này.
+
+DB mặc định `%APPDATA%\xu\xu.db` (đổi bằng `XU_DB`), khóa `xu.key` nằm cạnh DB.
+Đã kiểm chứng trên máy này: mở UI tạo DB mã hóa (SQLCipher 4.21.0), tạo tài
+khoản, nhập giao dịch chờ duyệt, duyệt giao dịch; sau đó CLI đọc đúng cùng DB
+(số dư 4.955.000 ₫, 0 chờ duyệt). Ảnh chụp màn hình chỉ để kiểm tra nội bộ.
+
+Lưu ý khi build bằng GNU: `src-tauri/Cargo.toml` dùng `crate-type = ["rlib"]`
+(không `cdylib`) vì MinGW chặn DLL quá 65.535 export
+(`export ordinal too large`); bản desktop không cần `cdylib`. Gói cài NSIS
+(`npm run tauri build`) cần tải NSIS lần đầu (cần internet) — **chưa chạy trên
+máy này**. Icon đang là placeholder.
+
+Mở `npm run dev` rồi xem bằng trình duyệt sẽ vào **chế độ xem trước**: dữ liệu
+mẫu, các nút ghi bị vô hiệu (không có backend Tauri).
 
 ## Bắt đầu nhanh
 
@@ -111,6 +152,7 @@ crates/
   xu-analytics/   truy vấn tổng hợp
   xu-backup/      .xubk format, verify, restore
 apps/cli/         lệnh `xu`
+apps/windows/     UI Tauri 2 + SvelteKit (Svelte 5); src-tauri/ là backend Rust
 packs/vn/         template email + profile sao kê (đều ghi rõ "unverified")
 docs/             schema, quyết định, threat model, ADR, nguồn dữ liệu
 ```

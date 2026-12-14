@@ -1,0 +1,51 @@
+[package]
+name = "xu-windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Xu desktop UI (Tauri 2 + SvelteKit)"
+
+[lib]
+name = "xu_windows_lib"
+# Desktop-only: the binary links the rlib directly. `cdylib`/`staticlib` are
+# only needed for Tauri mobile targets and break GNU/MinGW linking here
+# ("export ordinal too large" — MinGW caps a DLL at 65535 exports).
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+anyhow = { workspace = true }
+dirs = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+uuid = { workspace = true }
+xu-domain = { workspace = true }
+xu-storage = { workspace = true, default-features = false }
+xu-ingest = { workspace = true, default-features = false }
+xu-categorize = { workspace = true }
+xu-analytics = { workspace = true, default-features = false }
+xu-backup = { workspace = true, default-features = false }
+
+[features]
+default = ["sqlcipher"]
+# Embed the built SvelteKit assets instead of loading `devUrl`; the Tauri CLI
+# enables this for `tauri build`. Use it for a standalone `cargo build`.
+custom-protocol = ["tauri/custom-protocol"]
+sqlcipher = [
+  "xu-storage/sqlcipher",
+  "xu-ingest/sqlcipher",
+  "xu-analytics/sqlcipher",
+  "xu-backup/sqlcipher",
+]
+# Test/CI only: the database is NOT encrypted.
+plain = [
+  "xu-storage/plain",
+  "xu-ingest/plain",
+  "xu-analytics/plain",
+  "xu-backup/plain",
+]

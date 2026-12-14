@@ -28,6 +28,9 @@ desktop.ini
 # Node / Tauri (when apps/windows exists)
 node_modules/
 apps/windows/dist/
+apps/windows/build/
+apps/windows/.svelte-kit/
+apps/windows/src-tauri/gen/
 apps/windows/src-tauri/target/
 
 # Logs

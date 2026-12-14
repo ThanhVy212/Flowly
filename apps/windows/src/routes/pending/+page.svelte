@@ -1,0 +1,177 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import {
+    confirmTransactions,
+    deleteTransaction,
+    isTauri,
+    listCategories,
+    listPending,
+    setTransactionCategory
+  } from '$lib/backend';
+  import { formatSigned } from '$lib/format';
+  import { app, message } from '$lib/state.svelte';
+  import type { CategoryDto, TxnDto } from '$lib/types';
+
+  let pending = $state<TxnDto[]>([]);
+  let categories = $state<CategoryDto[]>([]);
+  let selected = $state<string[]>([]);
+  let loading = $state(true);
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+
+  async function load() {
+    loading = true;
+    try {
+      [pending, categories] = await Promise.all([listPending(500), listCategories()]);
+      selected = selected.filter((id) => pending.some((txn) => txn.id === id));
+    } catch (err) {
+      error = message(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function confirmIds(ids: string[]) {
+    if (!isTauri) {
+      error = 'Chế độ xem trước: thao tác ghi cần app Tauri.';
+      return;
+    }
+    if (ids.length === 0) return;
+    busy = true;
+    error = null;
+    notice = null;
+    try {
+      const count = await confirmTransactions(ids);
+      notice = `Đã duyệt ${count} giao dịch. Số dư đã cập nhật.`;
+      selected = [];
+      await load();
+      await app.refreshStatus();
+    } catch (err) {
+      error = message(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function remove(id: string) {
+    if (!isTauri) {
+      error = 'Chế độ xem trước: thao tác ghi cần app Tauri.';
+      return;
+    }
+    busy = true;
+    try {
+      await deleteTransaction(id);
+      notice = 'Đã xoá mềm giao dịch (vẫn còn trong backup).';
+      await load();
+      await app.refreshStatus();
+    } catch (err) {
+      error = message(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function assignCategory(id: string, categoryId: string) {
+    if (!isTauri) {
+      error = 'Chế độ xem trước: thao tác ghi cần app Tauri.';
+      return;
+    }
+    if (!categoryId) return;
+    busy = true;
+    try {
+      await setTransactionCategory(id, categoryId);
+      notice = 'Đã gán danh mục.';
+      await load();
+    } catch (err) {
+      error = message(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  onMount(load);
+</script>
+
+<section class="panel">
+  <div class="row-flex" style="justify-content:space-between">
+    <div>
+      <h2>Duyệt giao dịch</h2>
+      <div class="sub">
+        Giao dịch chờ duyệt không ảnh hưởng số dư. Kiểm tra rồi duyệt để tính vào báo cáo.
+      </div>
+    </div>
+    <div class="row-flex">
+      <button
+        class="btn secondary small"
+        onclick={() => (selected = pending.map((txn) => txn.id))}
+        disabled={pending.length === 0 || busy}>Chọn tất cả</button
+      >
+      <button
+        class="btn small"
+        onclick={() => confirmIds(selected)}
+        disabled={selected.length === 0 || busy}
+      >
+        Duyệt đã chọn ({selected.length})
+      </button>
+    </div>
+  </div>
+
+  {#if error}<div class="banner error" style="margin-top:12px">{error}</div>{/if}
+  {#if notice}<div class="banner" style="margin-top:12px;background:#dcfce7;border-color:#bbf7d0;color:#166534">{notice}</div>{/if}
+
+  {#if loading}
+    <div class="empty">Đang tải…</div>
+  {:else if pending.length === 0}
+    <div class="empty">Không có giao dịch chờ duyệt. 🎉</div>
+  {:else}
+    <table>
+      <thead>
+        <tr>
+          <th style="width:34px"></th>
+          <th>Ngày</th>
+          <th>Nội dung</th>
+          <th>Tài khoản</th>
+          <th class="num">Số tiền</th>
+          <th>Danh mục</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each pending as txn (txn.id)}
+          <tr>
+            <td><input type="checkbox" value={txn.id} bind:group={selected} /></td>
+            <td class="muted">{txn.occurredDate}</td>
+            <td>
+              {txn.note || '(không ghi chú)'}
+              {#if txn.flag}<span class="badge flag" style="margin-left:6px">{txn.flag}</span>{/if}
+            </td>
+            <td class="muted">{txn.accountName}</td>
+            <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>
+              {formatSigned(txn.amountMinor, txn.currency)}
+            </td>
+            <td>
+              <select
+                onchange={(event) => assignCategory(txn.id, event.currentTarget.value)}
+                disabled={busy}
+              >
+                <option value="">{txn.category ?? 'Gán…'}</option>
+                {#each categories as category (category.id)}
+                  <option value={category.id}>{category.name}</option>
+                {/each}
+              </select>
+            </td>
+            <td class="row-flex">
+              <button class="btn small" onclick={() => confirmIds([txn.id])} disabled={busy}>
+                Duyệt
+              </button>
+              <button class="btn small danger" onclick={() => remove(txn.id)} disabled={busy}>
+                Xoá
+              </button>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+</section>

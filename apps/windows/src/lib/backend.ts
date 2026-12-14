@@ -1,0 +1,153 @@
+import { invoke } from '@tauri-apps/api/core';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import { todayIso } from './format';
+import * as demo from './mock';
+import type {
+  AccountDto,
+  BackupInfoDto,
+  CategoryDto,
+  ImportPreviewDto,
+  ImportReportDto,
+  StatusDto,
+  SummaryDto,
+  TxnDto
+} from './types';
+
+export const isTauri =
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+export class BackendUnavailable extends Error {
+  constructor() {
+    super(
+      'Chế độ xem trước (trình duyệt): chỉ đọc dữ liệu demo. Thao tác ghi chỉ chạy trong app Tauri — mở bằng `npm run tauri dev` hoặc file .exe đã build.'
+    );
+    this.name = 'BackendUnavailable';
+  }
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauri) throw new BackendUnavailable();
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (error) {
+    throw new Error(typeof error === 'string' ? error : String(error));
+  }
+}
+
+export function monthRange(): { from: string; to: string } {
+  const today = todayIso();
+  return { from: `${today.slice(0, 7)}-01`, to: today };
+}
+
+export async function getStatus(): Promise<StatusDto> {
+  if (!isTauri) return demo.demoStatus();
+  return call<StatusDto>('status');
+}
+
+export async function getSummary(from: string, to: string): Promise<SummaryDto> {
+  if (!isTauri) return demo.demoSummary(from, to);
+  return call<SummaryDto>('summary', { from, to });
+}
+
+export async function listTransactions(limit = 50): Promise<TxnDto[]> {
+  if (!isTauri) return demo.demoTransactions().slice(0, limit);
+  return call<TxnDto[]>('list_transactions', { limit });
+}
+
+export async function listPending(limit = 200): Promise<TxnDto[]> {
+  if (!isTauri) return demo.demoPending();
+  return call<TxnDto[]>('list_pending', { limit });
+}
+
+export async function listAccounts(): Promise<AccountDto[]> {
+  if (!isTauri) return demo.demoAccounts();
+  return call<AccountDto[]>('list_accounts');
+}
+
+export async function listCategories(): Promise<CategoryDto[]> {
+  if (!isTauri) return demo.demoCategories();
+  return call<CategoryDto[]>('list_categories');
+}
+
+export async function addAccount(input: {
+  name: string;
+  accountType: string;
+  currency: string;
+  openingBalance: string;
+  institution?: string;
+  last4?: string;
+}): Promise<AccountDto> {
+  return call<AccountDto>('add_account', input);
+}
+
+export async function addTransaction(input: {
+  accountId: string;
+  amount: string;
+  date: string;
+  note?: string;
+  categoryId?: string;
+  confirm: boolean;
+}): Promise<TxnDto> {
+  return call<TxnDto>('add_transaction', input);
+}
+
+export async function confirmTransactions(ids: string[]): Promise<number> {
+  return call<number>('confirm_transactions', { ids });
+}
+
+export async function deleteTransaction(id: string): Promise<void> {
+  return call<void>('delete_transaction', { id });
+}
+
+export async function setTransactionCategory(
+  id: string,
+  categoryId: string
+): Promise<void> {
+  return call<void>('set_transaction_category', { id, categoryId });
+}
+
+export async function importPreview(input: {
+  file: string;
+  accountId: string;
+  profilePath: string;
+}): Promise<ImportPreviewDto> {
+  return call<ImportPreviewDto>('import_preview', input);
+}
+
+export async function importStatement(input: {
+  file: string;
+  accountId: string;
+  profilePath: string;
+  confirm: boolean;
+  categorize: boolean;
+}): Promise<ImportReportDto> {
+  return call<ImportReportDto>('import_statement', input);
+}
+
+export async function createBackup(input: {
+  file: string;
+  password: string;
+}): Promise<BackupInfoDto> {
+  return call<BackupInfoDto>('create_backup', input);
+}
+
+export async function pickFile(
+  filters: { name: string; extensions: string[] }[]
+): Promise<string | null> {
+  if (!isTauri) throw new BackendUnavailable();
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    filters
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickSavePath(
+  defaultPath: string,
+  filters: { name: string; extensions: string[] }[]
+): Promise<string | null> {
+  if (!isTauri) throw new BackendUnavailable();
+  const selected = await save({ defaultPath, filters });
+  return typeof selected === 'string' ? selected : null;
+}

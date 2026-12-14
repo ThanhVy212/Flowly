@@ -119,11 +119,29 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
 - **Restore từ chối backup có `schema_version` mới hơn app** và giữ nguyên
   `device_id` của máy đích; xóa theo allowlist bảng thay vì `DELETE` toàn bộ.
 
+## D16. Khung UI Tauri 2 + SvelteKit (chốt frontend, backend mỏng)
+
+- **Frontend chốt SvelteKit 2 + Svelte 5** (`adapter-static`, `ssr = false`,
+  fallback `index.html`) trong `apps/windows`, build ra `build/` cho Tauri nhúng.
+  Không dùng Tailwind/shadcn ở bước này để giảm phụ thuộc; CSS viết tay.
+- **Backend Tauri là lớp mỏng**: mọi command gọi crate lõi (`xu-storage`,
+  `xu-ingest`, `xu-analytics`, `xu-backup`), không lặp lại quy tắc nghiệp vụ.
+  State giữ `Mutex<Option<(Db, Ledger, PathBuf)>>` + lỗi khởi động; DB mở lúc
+  app start với khóa `XU_DB_KEY` hoặc `xu.key` (cùng quy tắc CLI), không tự tạo
+  khóa mới nếu đã có DB.
+- **Feature `custom-protocol`**: debug build mặc định trỏ `devUrl` (localhost:1420);
+  thêm feature này để nhúng asset và chạy độc lập. `npm run tauri dev|build` tự bật.
+- **GNU build**: `crate-type = ["rlib"]` (bỏ `cdylib`/`staticlib` của template
+  mobile) vì MinGW giới hạn 65.535 export → `export ordinal too large`. Đây là
+  đường dev hợp lệ; MSVC vẫn cần cho bản phát hành/ký số.
+- **Chế độ xem trước khi không có Tauri** (`__TAURI_INTERNALS__` vắng mặt) trả dữ
+  liệu mẫu và chặn lệnh ghi — dùng để chỉnh giao diện bằng trình duyệt.
+
 ## Quyết định còn mở
 
-1. **Frontend**: SvelteKit + Tailwind + shadcn-svelte (plan-v3 đề xuất) hay
-   React + Mantine? Cần chốt trước khi làm `apps/windows`.
+1. ~~**Frontend**~~: đã chốt SvelteKit (D16).
 2. **Tên publish**: `xu` đã có trên crates.io; cần tên khác nếu publish crate.
 3. **Recovery key cho backup**: chỉ mật khẩu, hay thêm recovery key 24 từ?
    Hiện tại: chỉ mật khẩu, đã cảnh báo mất mật khẩu = mất backup.
 4. **Windows Hello**: dùng cho mở khóa UI hay chỉ xác nhận thao tác nhạy cảm?
+5. **Icon + bản phát hành**: icon hiện là placeholder; NSIS/release build chờ MSVC.

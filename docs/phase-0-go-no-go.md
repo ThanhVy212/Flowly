@@ -1,6 +1,7 @@
 # Phase 0 — Kết luận khả thi (go / no-go)
 
-Ngày: 2026-12-13. Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
+Ngày: 2026-12-13 (cập nhật 2026-12-14: thêm khung UI Tauri 2 chạy thật bằng GNU).
+Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
 
 ## 1. Kết luận
 
@@ -11,12 +12,13 @@ Ngày: 2026-12-13. Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn
 | Backup/restore | **GO** | roundtrip test + restore thật vào DB mới, số dư khớp manifest |
 | Parser ngân hàng thật | **NO-GO (chưa đủ dữ liệu)** | chưa có mẫu thật; mọi template là giả thuyết |
 | Email/IMAP | **NO-GO (chưa làm)** | mới có engine template, chưa có client IMAP/OAuth |
-| UI Tauri | **NO-GO (chưa làm)** | chưa chọn frontend, chưa cài WebView2/MSVC |
+| UI Tauri | **GO cho khung UI (GNU)** | đã chạy thật: DB mã hóa, tạo tài khoản, nhập + duyệt giao dịch qua giao diện |
 | Sync / iOS | **NO-GO theo thiết kế** | chỉ một thiết bị; xem ADR 0002 |
 
 Tóm tắt: **phần khó nhất về kỹ thuật (mã hóa, backup, dedup, schema) đã chạy
-được trên đúng máy này.** Phần còn lại bị chặn bởi **dữ liệu thật** và **toolchain
-UI**, không phải bởi kiến trúc.
+được trên đúng máy này**, và khung UI Tauri cũng đã chạy được bằng GNU. Phần còn
+lại bị chặn bởi **dữ liệu thật** (parser) và **MSVC** (bản phát hành), không phải
+bởi kiến trúc.
 
 ## 2. Đã chứng minh (có thể kiểm tra lại)
 
@@ -67,6 +69,27 @@ cargo test -p xu-backup --features plain
   `integrity: ok`, số dư khớp manifest.
 - Đây là **xác nhận runtime**, không chỉ "compile được".
 
+### 2.4 UI Tauri 2 + SvelteKit (đã chạy thật bằng GNU)
+
+- `apps/windows`: SvelteKit 2 + Svelte 5, `adapter-static`; 4 màn hình (Tổng
+  quan, Nhập tay, Chờ duyệt, Nhập sao kê) + panel backup. Backend
+  `apps/windows/src-tauri` gọi thẳng `xu-storage`/`xu-ingest`/`xu-analytics`/
+  `xu-backup`, không viết lại logic.
+- `npm run check` = 0 lỗi / 0 cảnh báo; `npm run build` ghi `build/` thành công.
+- Build bằng toolchain GNU: `cargo build -p xu-windows` (debug, dùng `devUrl`)
+  và `cargo build -p xu-windows --features custom-protocol` (nhúng asset, chạy
+  độc lập không cần Vite). Phải dùng `crate-type = ["rlib"]` thay vì `cdylib`,
+  nếu không MinGW báo `export ordinal too large` (giới hạn 65.535 export/DLL).
+- Đã kiểm chứng chuỗi thật trên DB mới: app tạo DB + khóa, hiển thị
+  `SQLCipher 4.21.0 community`; tạo tài khoản "Vietcombank" (số dư đầu kỳ
+  5.000.000 ₫); nhập giao dịch −45.000 ₫ ở trạng thái chờ duyệt; duyệt qua UI →
+  "Đã duyệt 1 giao dịch". Sau đó CLI đọc cùng DB: số dư 4.955.000 ₫, chi
+  45.000 ₫, 0 chờ duyệt, `doctor` = `integrity: ok`.
+- Header DB tạo bởi UI không có magic `SQLite format 3` (đã mã hóa thật).
+- **Chưa test qua UI**: hộp thoại chọn file (import sao kê) và hộp thoại lưu
+  backup — cần thao tác tay; phần lõi của hai luồng này đã có test + CLI.
+- **Chưa làm**: build release/NSIS, icon thật, DPAPI cho khóa.
+
 ## 3. Chưa chứng minh (và vì sao)
 
 | Việc | Thiếu gì | Ảnh hưởng |
@@ -75,8 +98,8 @@ cargo test -p xu-backup --features plain
 | MoMo | 1 file export thật + định dạng | chưa có parser |
 | Excel/PDF sao kê | mẫu thật + thư viện | hiện chỉ CSV |
 | IMAP/OAuth | tài khoản email + quyết định lưu token | chưa tự động lấy email |
-| UI Tauri | MSVC Build Tools, WebView2, chọn frontend | chưa có giao diện |
-| Build phát hành | MSVC + ký số (tùy chọn) | bản GNU chỉ để dev |
+| UI: import/backup qua hộp thoại | thao tác tay + file mẫu | hai nút này chưa được bấm thử end-to-end |
+| Build phát hành | MSVC + ký số (tùy chọn) | bản GNU chỉ để dev; NSIS chưa chạy |
 | Crash safety | test giả lập kill -9 | mới dựa trên transaction/WAL |
 | `cargo audit`/CI | cấu hình CI | chưa quét lỗ hổng định kỳ |
 
@@ -89,15 +112,17 @@ cargo test -p xu-backup --features plain
    - 1 file sao kê CSV mỗi ngân hàng (hoặc xác nhận chỉ dùng email),
    - 1 file export MoMo nếu muốn nhập ví,
    - bảng map thẻ/tài khoản: thẻ nào trừ vào tài khoản nào.
-2. **Chốt frontend**: SvelteKit (plan-v3 đề xuất) hay React.
-3. **Cài Visual Studio Build Tools 2022** + workload "Desktop development with
-   C++" + WebView2 Runtime (cần quyền admin) để build phát hành.
+2. **Cài Visual Studio Build Tools 2022** + workload "Desktop development with
+   C++" + WebView2 Runtime (cần quyền admin) để build phát hành bằng MSVC.
+
+   Không còn chặn việc phát triển UI: frontend đã chốt SvelteKit và khung UI đã
+   chạy bằng GNU (xem §2.4).
 
 ### Nên có
 
-4. Tên ứng dụng/namespace nếu muốn publish (`xu` đã bị chiếm trên crates.io).
-5. Quyết định recovery key cho backup (hiện chỉ mật khẩu).
-6. Có ổ/USB hoặc thư mục cloud để đặt backup định kỳ.
+3. Tên ứng dụng/namespace nếu muốn publish (`xu` đã bị chiếm trên crates.io).
+4. Quyết định recovery key cho backup (hiện chỉ mật khẩu).
+5. Có ổ/USB hoặc thư mục cloud để đặt backup định kỳ.
 
 ## 5. Rủi ro còn lại
 
@@ -113,9 +138,9 @@ cargo test -p xu-backup --features plain
 ## 6. Đề xuất thứ tự tiếp theo
 
 1. Nhận mẫu → chỉnh `packs/vn/*` → đánh dấu `verified` cho từng nguồn.
-2. Cài MSVC + WebView2 → build `xu-cli` bản SQLCipher bằng MSVC.
-3. Chốt frontend → dựng `apps/windows` (Tauri 2) với 4 màn hình: dashboard,
-   nhập tay, duyệt pending, import.
+2. Hoàn thiện UI trên khung đã có: bấm thử import sao kê + backup qua hộp thoại,
+   icon thật, hiển thị danh mục/ngân sách.
+3. Cài MSVC + WebView2 → build `xu-cli` và `xu-windows` bản release, đóng gói NSIS.
 4. IMAP chỉ đọc theo allowlist sender, token trong Credential Manager.
 5. Excel/PDF, MoMo, ngân sách, định kỳ (giai đoạn 3).
 
@@ -125,10 +150,12 @@ cargo test -p xu-backup --features plain
 Windows (win32 x64)
 Rust 1.100.1 — stable-x86_64-pc-windows-gnu
 Node 24.18.0 / npm 12.0.2
+WebView2 Runtime 158.0.4370.61
 mingw-w64 gcc 13.1.0
 MSYS2 tại C:\msys64 (perl có ExtUtils::MakeMaker)
 Strawberry Perl (gmake + DLL)
 SQLCipher 4.21.0 community (qua rusqlite bundled-sqlcipher-vendored-openssl)
+Tauri 2.13.1 / SvelteKit 2.70 / Svelte 5.61 / Vite 6.4
 ```
 
 Lệnh build đã dùng:
@@ -137,6 +164,8 @@ Lệnh build đã dùng:
 $env:PERL5LIB=""
 $env:Path="C:\msys64\usr\bin;C:\Strawberry\c\bin;$env:USERPROFILE\.cargo\bin;C:\mingw64\bin;$env:TEMP\xubin;$env:Path"
 cargo +stable-x86_64-pc-windows-gnu build -p xu-cli
+# UI: chạy `npm run build` trong apps\windows trước, rồi
+cargo +stable-x86_64-pc-windows-gnu build -p xu-windows --features custom-protocol
 ```
 
 Đây là đường **tạm** cho máy chưa có MSVC. Đường chuẩn vẫn là MSVC; xem
