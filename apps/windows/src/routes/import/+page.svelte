@@ -167,7 +167,7 @@
 </script>
 
 {#if error}<div class="banner error">{error}</div>{/if}
-{#if notice}<div class="banner" style="background:#dcfce7;border-color:#bbf7d0;color:#166534">{notice}</div>{/if}
+{#if notice}<div class="banner success">{notice}</div>{/if}
 
 <section class="panel">
   <h2>Nhập sao kê ngân hàng</h2>

@@ -75,7 +75,7 @@
 </script>
 
 {#if notice}
-  <div class="banner" style="background:#dcfce7;border-color:#bbf7d0;color:#166534">{notice}</div>
+  <div class="banner success">{notice}</div>
 {/if}
 {#if error}
   <div class="banner error">{error}</div>

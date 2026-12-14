@@ -94,6 +94,9 @@ cargo test -p xu-backup --features plain
   0 trùng, 0 lỗi", số chờ duyệt từ 0 → 4.
 - Tạo backup qua UI (mật khẩu 12+ ký tự): báo "Đã tạo backup: 5 giao dịch"; CLI
   `backup verify` xác nhận `.xubk` hợp lệ (Argon2id, XChaCha20, 5 giao dịch).
+- Giao diện theo phong cách macOS, 3 chế độ Tự động/Sáng/Tối: đã chụp cửa sổ
+  thật ở cả 4 màn hình × 2 theme; theme lưu qua lần khởi động lại; thanh tiêu đề
+  native đổi màu theo (quyền `core:window:allow-set-theme`).
 - **Chưa test**: hộp thoại chọn file/lưu file của Windows (đã nhập đường dẫn
   thẳng vào ô để test); bấm thử bằng tay sẽ kiểm tra nốt phần này.
 - **Chưa làm**: build release/NSIS, icon thật, DPAPI cho khóa.

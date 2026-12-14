@@ -69,6 +69,13 @@ Mã ở `apps/windows/` (SvelteKit 2 + Svelte 5, `adapter-static`) và
 op-log và backup hành xử y như CLI). Bốn màn hình: **Tổng quan**, **Nhập tay**,
 **Chờ duyệt**, **Nhập sao kê**, kèm panel backup ở sidebar.
 
+Giao diện theo phong cách macOS (Sonoma/Sequoia): sidebar trong mờ, hairline
+separator, corner liên tục, bảng dạng inset list, chữ kiểu SF, công tắc và
+checkbox tuỳ biến, scrollbar mảnh. Có **ba chế độ giao diện** — Tự động (theo
+Windows) / Sáng / Tối — chọn ở cuối sidebar, lưu trong `localStorage` và áp
+trước lần vẽ đầu tiên; ở chế độ Tối app gọi `window.setTheme()` để thanh tiêu đề
+native cũng tối theo. Toàn bộ bằng CSS, không thêm thư viện UI.
+
 ```powershell
 cd apps\windows
 npm install

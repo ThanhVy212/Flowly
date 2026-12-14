@@ -2,19 +2,81 @@
   import '../app.css';
   import { onMount } from 'svelte';
   import { page } from '$app/state';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { isTauri } from '$lib/backend';
   import { app } from '$lib/state.svelte';
 
   let { children } = $props();
 
+  // macOS-style sidebar: SF Symbols-ish line icons drawn inline (no icon font).
   const links = [
-    { href: '/', label: 'Tổng quan' },
-    { href: '/add', label: 'Nhập tay' },
-    { href: '/pending', label: 'Chờ duyệt' },
-    { href: '/import', label: 'Nhập sao kê' }
+    {
+      href: '/',
+      label: 'Tổng quan',
+      icon: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>'
+    },
+    {
+      href: '/add',
+      label: 'Nhập tay',
+      icon: '<rect x="3.5" y="3.5" width="17" height="17" rx="4.2"/><path d="M12 8.5v7M8.5 12h7"/>'
+    },
+    {
+      href: '/pending',
+      label: 'Chờ duyệt',
+      icon: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.6V12l3 1.8"/>'
+    },
+    {
+      href: '/import',
+      label: 'Nhập sao kê',
+      icon: '<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4"/><path d="M12 11v6"/><path d="M9.5 14.5 12 17l2.5-2.5"/>'
+    }
   ];
+
+  type ThemePref = 'auto' | 'light' | 'dark';
+
+  const appearanceOptions: { id: ThemePref; label: string }[] = [
+    { id: 'auto', label: 'Tự động' },
+    { id: 'light', label: 'Sáng' },
+    { id: 'dark', label: 'Tối' }
+  ];
+
+  const storedTheme = (): ThemePref => {
+    if (typeof localStorage === 'undefined') return 'auto';
+    const value = localStorage.getItem('xu-theme');
+    return value === 'light' || value === 'dark' || value === 'auto' ? value : 'auto';
+  };
+
+  let themePref = $state<ThemePref>(storedTheme());
+
+  function applyTheme(pref: ThemePref) {
+    const dark =
+      pref === 'dark' ||
+      (pref === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    try {
+      localStorage.setItem('xu-theme', pref);
+    } catch {
+      // ignore storage failures (private mode)
+    }
+    themePref = pref;
+    // Keep the native title bar in the same appearance as the content.
+    if (isTauri) {
+      getCurrentWindow()
+        .setTheme(dark ? 'dark' : 'light')
+        .catch(() => {});
+    }
+  }
 
   onMount(() => {
     app.refreshStatus();
+    applyTheme(themePref);
+
+    const media = matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      if (themePref === 'auto') applyTheme('auto');
+    };
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
   });
 </script>
 
@@ -29,16 +91,51 @@
         class="nav-link"
         class:active={page.url.pathname === link.href}
         href={link.href}
-        data-sveltekit-preload-data="off">{link.label}</a
+        data-sveltekit-preload-data="off"
       >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          {@html link.icon}
+        </svg>
+        <span>{link.label}</span>
+      </a>
     {/each}
-    <div class="sidebar-foot">
-      {#if app.status}
-        <div><strong>DB</strong><br />{app.status.dbPath}</div>
-        <div style="margin-top:8px">Thiết bị {app.status.deviceId.slice(0, 8)}…</div>
-      {:else}
-        Đang mở cơ sở dữ liệu…
-      {/if}
+
+    <div class="sidebar-bottom">
+      <div class="appearance">
+        <div class="appearance-label">Giao diện</div>
+        <div class="segmented">
+          {#each appearanceOptions as option (option.id)}
+            <button
+              class:active={themePref === option.id}
+              onclick={() => applyTheme(option.id)}
+              aria-pressed={themePref === option.id}
+            >
+              {option.label}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="sidebar-foot">
+        {#if app.status}
+          <div title={app.status.dbPath}><strong>DB</strong> {app.status.dbPath}</div>
+          <div style="margin-top:6px">
+            {app.status.ledgerName} · thiết bị {app.status.deviceId.slice(0, 8)}…
+          </div>
+        {:else if app.loading}
+          Đang mở cơ sở dữ liệu…
+        {:else}
+          Không mở được DB
+        {/if}
+      </div>
     </div>
   </aside>
 
@@ -47,22 +144,25 @@
       <h1>{links.find((link) => link.href === page.url.pathname)?.label ?? 'Xu'}</h1>
       <div class="chips">
         {#if app.preview}
-          <span class="chip">Xem trước (không có Tauri)</span>
+          <span class="chip"><i class="dot"></i>Xem trước</span>
         {/if}
         {#if app.status}
           {#if app.status.cipher}
-            <span class="chip ok">SQLCipher <strong>{app.status.cipher}</strong></span>
+            <span class="chip"><i class="dot ok"></i>SQLCipher <strong>{app.status.cipher}</strong></span>
           {:else}
-            <span class="chip">DB không mã hóa</span>
+            <span class="chip"><i class="dot warn"></i>DB không mã hóa</span>
           {/if}
-          <span class="chip">Chờ duyệt <strong>{app.status.pendingCount}</strong></span>
+          <span class="chip">
+            <i class="dot {app.status.pendingCount > 0 ? 'warn' : ''}"></i>
+            Chờ duyệt <strong>{app.status.pendingCount}</strong>
+          </span>
           {#if app.status.backupStale}
-            <span class="chip">Backup <strong>chưa có / đã cũ</strong></span>
+            <span class="chip"><i class="dot warn"></i>Backup <strong>chưa có / đã cũ</strong></span>
           {:else}
-            <span class="chip ok">Backup trong 7 ngày</span>
+            <span class="chip"><i class="dot ok"></i>Backup trong 7 ngày</span>
           {/if}
         {:else if app.loading}
-          <span class="chip">Đang tải…</span>
+          <span class="chip"><i class="dot"></i>Đang tải…</span>
         {/if}
       </div>
     </div>

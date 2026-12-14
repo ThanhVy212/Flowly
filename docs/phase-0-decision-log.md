@@ -137,6 +137,24 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
 - **Chế độ xem trước khi không có Tauri** (`__TAURI_INTERNALS__` vắng mặt) trả dữ
   liệu mẫu và chặn lệnh ghi — dùng để chỉnh giao diện bằng trình duyệt.
 
+## D17. Giao diện theo phong cách macOS + ba chế độ sáng/tối
+
+- **Tham chiếu macOS Sonoma/Sequoia**, làm hoàn toàn bằng CSS viết tay (không
+  Tailwind, không thư viện component): sidebar trong mờ (`backdrop-filter`),
+  hairline `rgba(...0.12)`, bo góc 14 px, bảng inset, chữ hệ thống ưu tiên SF /
+  Segoe UI Variable, công tắc + checkbox tuỳ biến, scrollbar mảnh.
+- **Ba chế độ**: Tự động (theo `prefers-color-scheme`) / Sáng / Tối, chọn bằng
+  segmented control cuối sidebar, lưu ở `localStorage['xu-theme']`.
+- **Không nháy màu khi khởi động**: script nhỏ trong `app.html` đọc lựa chọn và
+  đặt `data-theme` trước lần paint đầu; CSS dùng `:root[data-theme='dark']`
+  thay vì chỉ `@media`, nên lựa chọn tay thắng hệ điều hành.
+- **Thanh tiêu đề native** đổi theo theme qua `getCurrentWindow().setTheme()`;
+  cần quyền `core:window:allow-set-theme` trong `capabilities/default.json`.
+- **Không dùng title bar tự vẽ**: giữ nút thu nhỏ/đóng chuẩn Windows để không
+  phải tự cài đặt kéo/thả, snap layout và accessibility.
+- Đã kiểm chứng bằng ảnh chụp cửa sổ thật ở cả 4 màn hình, cả Sáng và Tối; lựa
+  chọn theme còn nguyên sau khi tắt/mở lại app.
+
 ## Quyết định còn mở
 
 1. ~~**Frontend**~~: đã chốt SvelteKit (D16).

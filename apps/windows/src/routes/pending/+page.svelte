@@ -118,7 +118,7 @@
   </div>
 
   {#if error}<div class="banner error" style="margin-top:12px">{error}</div>{/if}
-  {#if notice}<div class="banner" style="margin-top:12px;background:#dcfce7;border-color:#bbf7d0;color:#166534">{notice}</div>{/if}
+  {#if notice}<div class="banner success" style="margin-top:12px">{notice}</div>{/if}
 
   {#if loading}
     <div class="empty">Đang tải…</div>
@@ -161,13 +161,15 @@
                 {/each}
               </select>
             </td>
-            <td class="row-flex">
-              <button class="btn small" onclick={() => confirmIds([txn.id])} disabled={busy}>
-                Duyệt
-              </button>
-              <button class="btn small danger" onclick={() => remove(txn.id)} disabled={busy}>
-                Xoá
-              </button>
+            <td>
+              <div class="row-flex" style="flex-wrap:nowrap;gap:6px">
+                <button class="btn small" onclick={() => confirmIds([txn.id])} disabled={busy}>
+                  Duyệt
+                </button>
+                <button class="btn small danger" onclick={() => remove(txn.id)} disabled={busy}>
+                  Xoá
+                </button>
+              </div>
             </td>
           </tr>
         {/each}
