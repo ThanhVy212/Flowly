@@ -4,7 +4,10 @@ use xu_domain::timeutil::now_utc;
 
 /// Ordered list of schema migrations. Version 1 is the frozen P0 schema
 /// (`docs/schema.sql`); append new files, never edit an applied migration.
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../../../docs/schema.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../../../docs/schema.sql")),
+    (2, include_str!("../../../docs/schema-v2.sql")),
+];
 
 pub fn apply(conn: &Connection) -> Result<()> {
     conn.execute_batch(

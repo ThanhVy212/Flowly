@@ -148,14 +148,50 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
 - **Không nháy màu khi khởi động**: script nhỏ trong `app.html` đọc lựa chọn và
   đặt `data-theme` trước lần paint đầu; CSS dùng `:root[data-theme='dark']`
   thay vì chỉ `@media`, nên lựa chọn tay thắng hệ điều hành.
-- **Thanh tiêu đề native** đổi theo theme qua `getCurrentWindow().setTheme()`;
-  cần quyền `core:window:allow-set-theme` trong `capabilities/default.json`.
-- **Không dùng title bar tự vẽ**: giữ nút thu nhỏ/đóng chuẩn Windows để không
-  phải tự cài đặt kéo/thả, snap layout và accessibility.
-- Đã kiểm chứng bằng ảnh chụp cửa sổ thật ở cả 4 màn hình, cả Sáng và Tối; lựa
+- **Thanh tiêu đề tự vẽ** (từ 2026-12-15): tắt `decorations`, dùng
+  `data-tauri-drag-region` + ba nút kiểu macOS. Lý do: Windows 10 tô chữ caption
+  xám gần như không đọc được khi cửa sổ mất focus ở theme tối; title bar native
+  không cho đặt màu chữ theo app. Đổi lại phải tự cấp quyền
+  `allow-start-dragging/minimize/toggle-maximize/close`.
+- Native file dialog vẫn do Windows/WebView2 vẽ → theo theme hệ điều hành, không
+  theo theme app. Đây là giới hạn của dialog native, ghi ở README/go-no-go.
+- Đã kiểm chứng bằng ảnh chụp cửa sổ thật ở cả 5 màn hình, cả Sáng và Tối; lựa
   chọn theme còn nguyên sau khi tắt/mở lại app.
 
+## D18. Schema v2: phân loại cá nhân / doanh nghiệp
+
+- **`scope` trên `categories` và `transactions`** (`personal` | `business` |
+  `NULL`). `NULL` ở giao dịch = *chưa phân loại*, luôn hiện riêng trong báo cáo
+  để không âm thầm giấu chi tiêu. `NULL` ở danh mục = dùng chung cho cả hai.
+- **Trường cho kế toán** trên giao dịch doanh nghiệp: `business_party` (nhà cung
+  cấp/nhân viên), `invoice_number`, `vat_minor`, `reimbursable`, `reported_at`.
+  `amount_minor` là tổng đã trả; `vat_minor` là VAT **đã gồm trong** tổng, nên
+  báo cáo xuất "tiền hàng = tổng − VAT". Không cộng thêm VAT.
+- **Migration 2** (`docs/schema-v2.sql`) chỉ `ALTER TABLE` + index, chạy tự động;
+  backup v1 restore vào schema v2 với `scope = NULL`, `reimbursable = 0` (dump
+  theo tên cột), nên không mất dữ liệu cũ.
+- **Danh mục doanh nghiệp** (`Thiết bị, dụng cụ`, `Ứng lương nhân viên`,
+  `Công tác phí`, ...) seed một lần cho mỗi ledger ở schema v2, tách khỏi danh
+  mục cá nhân. Cờ `app_meta.seed.business_categories.<ledger>` chống seed lặp.
+
+## D19. Báo cáo cá nhân và báo cáo kế toán
+
+- **Cá nhân**: chuỗi tháng trong năm, so cùng kỳ năm trước; dòng *chưa phân
+  loại* hiện riêng. Chuyển khoản nội bộ, giao dịch chờ duyệt, đã xoá và đã gộp
+  không bao giờ vào báo cáo.
+- **Doanh nghiệp**: chỉ giao dịch `confirmed`, `scope='business'`, số tiền âm,
+  không phải chuyển khoản. Xuất CSV UTF-8 **có BOM** (Excel mở đúng tiếng Việt),
+  ngày `dd/mm/yyyy`, số nguyên VND; có dòng `TỔNG CỘNG`.
+- **Đánh dấu đã gửi kế toán**: `reported_at` chỉ set cho các dòng chưa set, nhờ
+  vậy bấm lại không đổi dấu thời gian cũ; báo cáo vẫn hiện cả dòng đã gửi để
+  đối chiếu.
+- CLI: `xu report scope --year`, `xu report business --month YYYY-MM --csv ...`
+  `--mark-reported`, `xu txn add --scope/--party/--invoice/--vat/--reimbursable`,
+  `xu txn scope <id>`. UI: chọn loại khi nhập, đổi ở trang Chờ duyệt, trang
+  **Báo cáo** có bảng năm + bảng tháng + nút xuất CSV.
+
 ## Quyết định còn mở
+
 
 1. ~~**Frontend**~~: đã chốt SvelteKit (D16).
 2. **Tên publish**: `xu` đã có trên crates.io; cần tên khác nếu publish crate.

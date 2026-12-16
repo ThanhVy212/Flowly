@@ -76,6 +76,36 @@ impl std::str::FromStr for Source {
     }
 }
 
+/// Whether a transaction belongs to the user's personal life or to their
+/// business/company spending (plan-v3 §4.9, added in schema v2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpenseScope {
+    Personal,
+    Business,
+}
+
+impl ExpenseScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Personal => "personal",
+            Self::Business => "business",
+        }
+    }
+}
+
+impl std::str::FromStr for ExpenseScope {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "personal" => Ok(Self::Personal),
+            "business" => Ok(Self::Business),
+            other => Err(Error::Other(format!("unknown expense scope: {other}"))),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Channel {
@@ -133,6 +163,14 @@ pub struct Transaction {
     /// Positive = money in, negative = money out. Integer minor units.
     pub amount_minor: i64,
     pub currency: String,
+    /// `None` = not classified yet. Schema v2.
+    pub scope: Option<ExpenseScope>,
+    pub business_party: Option<String>,
+    pub invoice_number: Option<String>,
+    /// VAT included in `amount_minor` (never added on top). Schema v2.
+    pub vat_minor: Option<i64>,
+    pub reimbursable: bool,
+    pub reported_at: Option<String>,
     pub occurred_at: String,
     pub occurred_date: String,
     pub category_id: Option<Uuid>,
@@ -203,6 +241,9 @@ mod tests {
         ] {
             assert_eq!(s.parse::<Channel>().unwrap().as_str(), s);
         }
+        for s in ["personal", "business"] {
+            assert_eq!(s.parse::<ExpenseScope>().unwrap().as_str(), s);
+        }
     }
 
     #[test]
@@ -213,6 +254,12 @@ mod tests {
             account_id: Uuid::now_v7(),
             amount_minor: -45_000,
             currency: "VND".into(),
+            scope: None,
+            business_party: None,
+            invoice_number: None,
+            vat_minor: None,
+            reimbursable: false,
+            reported_at: None,
             occurred_at: "2026-12-12T00:00:00.000000Z".into(),
             occurred_date: "2026-12-12".into(),
             category_id: None,

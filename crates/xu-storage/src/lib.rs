@@ -20,7 +20,7 @@ pub use repo::{
 };
 
 pub use xu_domain::account::{Account, AccountType};
-pub use xu_domain::transaction::{Channel, Source, Status, Transaction};
+pub use xu_domain::transaction::{Channel, ExpenseScope, Source, Status, Transaction};
 
 #[cfg(test)]
 mod tests {

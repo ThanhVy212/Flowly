@@ -1,10 +1,12 @@
 import { todayIso } from './format';
 import type {
   AccountDto,
+  BusinessReportDto,
   CategoryDto,
   StatusDto,
   SummaryDto,
-  TxnDto
+  TxnDto,
+  YearComparisonDto
 } from './types';
 
 // Demo data used only when the SPA is opened in a normal browser (no Tauri).
@@ -32,11 +34,25 @@ const accounts: AccountDto[] = [
 ];
 
 const categories: CategoryDto[] = [
-  { id: 'cat-food', name: 'Ăn uống', kind: 'expense', parentId: null },
-  { id: 'cat-market', name: 'Đi chợ', kind: 'expense', parentId: 'cat-food' },
-  { id: 'cat-taxi', name: 'Grab/Taxi', kind: 'expense', parentId: null },
-  { id: 'cat-bill', name: 'Hoá đơn', kind: 'expense', parentId: null },
-  { id: 'cat-salary', name: 'Lương', kind: 'income', parentId: null }
+  { id: 'cat-food', name: 'Ăn uống', kind: 'expense', parentId: null, scope: null },
+  { id: 'cat-market', name: 'Đi chợ', kind: 'expense', parentId: 'cat-food', scope: null },
+  { id: 'cat-taxi', name: 'Grab/Taxi', kind: 'expense', parentId: null, scope: null },
+  { id: 'cat-bill', name: 'Hoá đơn', kind: 'expense', parentId: null, scope: null },
+  {
+    id: 'cat-equipment',
+    name: 'Thiết bị, dụng cụ',
+    kind: 'expense',
+    parentId: null,
+    scope: 'business'
+  },
+  {
+    id: 'cat-advance',
+    name: 'Ứng lương nhân viên',
+    kind: 'expense',
+    parentId: null,
+    scope: 'business'
+  },
+  { id: 'cat-salary', name: 'Lương', kind: 'income', parentId: null, scope: null }
 ];
 
 const txns: TxnDto[] = [
@@ -50,6 +66,12 @@ const txns: TxnDto[] = [
     note: 'GRAB* RIDE',
     status: 'confirmed',
     category: 'Grab/Taxi',
+    scope: 'personal',
+    businessParty: null,
+    invoiceNumber: null,
+    vatMinor: null,
+    reimbursable: false,
+    reportedAt: null,
     flag: null
   },
   {
@@ -62,6 +84,12 @@ const txns: TxnDto[] = [
     note: 'Chuyển đến MoMo',
     status: 'confirmed',
     category: null,
+    scope: null,
+    businessParty: null,
+    invoiceNumber: null,
+    vatMinor: null,
+    reimbursable: false,
+    reportedAt: null,
     flag: null
   },
   {
@@ -74,6 +102,12 @@ const txns: TxnDto[] = [
     note: 'Nhận từ MB Bank',
     status: 'confirmed',
     category: null,
+    scope: null,
+    businessParty: null,
+    invoiceNumber: null,
+    vatMinor: null,
+    reimbursable: false,
+    reportedAt: null,
     flag: null
   },
   {
@@ -86,9 +120,63 @@ const txns: TxnDto[] = [
     note: 'WINMART THAO DIEN',
     status: 'pending',
     category: null,
+    scope: null,
+    businessParty: null,
+    invoiceNumber: null,
+    vatMinor: null,
+    reimbursable: false,
+    reportedAt: null,
     flag: null
   }
 ];
+
+const businessRows: BusinessReportDto['rows'] = [
+  {
+    id: 'demo-biz-1',
+    occurredDate: `${todayIso().slice(0, 7)}-03`,
+    note: 'Mua laptop cho nhân viên mới',
+    categoryName: 'Thiết bị, dụng cụ',
+    accountName: 'MB Bank',
+    businessParty: 'Công ty TNHH ABC',
+    invoiceNumber: 'HD-001',
+    vatMinor: 1_636_364,
+    amountMinor: -18_000_000,
+    reimbursable: false,
+    reportedAt: null
+  },
+  {
+    id: 'demo-biz-2',
+    occurredDate: `${todayIso().slice(0, 7)}-08`,
+    note: 'Ứng lương tháng cho Hùng',
+    categoryName: 'Ứng lương nhân viên',
+    accountName: 'MB Bank',
+    businessParty: 'Nguyễn Văn Hùng',
+    invoiceNumber: null,
+    vatMinor: 0,
+    amountMinor: -2_000_000,
+    reimbursable: true,
+    reportedAt: null
+  }
+];
+
+const yearPoints = [
+  { month: '01', personal: 5_200_000, business: 1_500_000, income: 18_000_000 },
+  { month: '02', personal: 6_100_000, business: 800_000, income: 18_000_000 },
+  { month: '03', personal: 4_400_000, business: 20_000_000, income: 18_500_000 },
+  { month: '04', personal: 5_900_000, business: 1_200_000, income: 18_000_000 },
+  { month: '05', personal: 6_400_000, business: 0, income: 18_000_000 },
+  { month: '06', personal: 4_800_000, business: 2_400_000, income: 19_000_000 }
+];
+
+function monthPoints(year: number): YearComparisonDto['current'] {
+  return yearPoints.map((point) => ({
+    month: `${year}-${point.month}`,
+    personalExpenseMinor: point.personal,
+    businessExpenseMinor: point.business,
+    unclassifiedExpenseMinor: 350_000,
+    incomeMinor: point.income
+  }));
+}
 
 export function demoStatus(): StatusDto {
   return {
@@ -96,7 +184,7 @@ export function demoStatus(): StatusDto {
     ledgerName: 'Cá nhân',
     deviceId: 'demo-device',
     cipher: '4.21.0 community',
-    schemaVersion: 1,
+    schemaVersion: 2,
     pendingCount: 1,
     backupStale: true,
     lastBackupAt: null
@@ -118,6 +206,14 @@ export function demoSummary(from: string, to: string): SummaryDto {
       { name: 'Đi chợ', totalMinor: 89_000, transactionCount: 1 },
       { name: 'Grab/Taxi', totalMinor: 45_000, transactionCount: 1 }
     ],
+    split: {
+      currency: 'VND',
+      personalIncomeMinor: 0,
+      personalExpenseMinor: 45_000,
+      businessIncomeMinor: 0,
+      businessExpenseMinor: 0,
+      unclassifiedExpenseMinor: 200_000
+    },
     pendingCount: 1,
     from,
     to
@@ -138,4 +234,45 @@ export function demoCategories(): CategoryDto[] {
 
 export function demoAccounts(): AccountDto[] {
   return accounts;
+}
+
+export function demoScopeOverview(year: number): YearComparisonDto {
+  const current = monthPoints(year);
+  const previous = monthPoints(year - 1).map((point) => ({
+    ...point,
+    personalExpenseMinor: Math.round(point.personalExpenseMinor * 1.12),
+    businessExpenseMinor: Math.round(point.businessExpenseMinor * 0.8)
+  }));
+  return {
+    year,
+    currency: 'VND',
+    current,
+    previous,
+    currentPersonalMinor: current.reduce((sum, p) => sum + p.personalExpenseMinor, 0),
+    previousPersonalMinor: previous.reduce((sum, p) => sum + p.personalExpenseMinor, 0),
+    currentBusinessMinor: current.reduce((sum, p) => sum + p.businessExpenseMinor, 0),
+    previousBusinessMinor: previous.reduce((sum, p) => sum + p.businessExpenseMinor, 0)
+  };
+}
+
+export function demoBusinessReport(month: string): BusinessReportDto {
+  const prefix = month || todayIso().slice(0, 7);
+  const rows = businessRows.map((row) => ({
+    ...row,
+    occurredDate: `${prefix}-${row.occurredDate.slice(8)}`
+  }));
+  return {
+    month: prefix,
+    currency: 'VND',
+    from: `${prefix}-01`,
+    to: `${prefix}-28`,
+    rows,
+    rowCount: rows.length,
+    totalMinor: rows.reduce((sum, row) => sum - row.amountMinor, 0),
+    vatMinor: rows.reduce((sum, row) => sum + row.vatMinor, 0),
+    reimbursableMinor: rows
+      .filter((row) => row.reimbursable)
+      .reduce((sum, row) => sum - row.amountMinor, 0),
+    reportedCount: rows.filter((row) => row.reportedAt).length
+  };
 }

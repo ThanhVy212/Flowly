@@ -74,6 +74,54 @@ pub struct CategorySuggestion {
     pub rule_name: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct ScopeSplit {
+    pub currency: String,
+    pub personal_income_minor: i64,
+    pub personal_expense_minor: i64,
+    pub business_income_minor: i64,
+    pub business_expense_minor: i64,
+    pub unclassified_expense_minor: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct MonthlyScopePoint {
+    pub month: String,
+    pub personal_expense_minor: i64,
+    pub business_expense_minor: i64,
+    pub unclassified_expense_minor: i64,
+    pub income_minor: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BusinessExpenseRow {
+    pub id: Uuid,
+    pub occurred_date: String,
+    pub note: Option<String>,
+    pub category_name: Option<String>,
+    pub account_name: String,
+    pub business_party: Option<String>,
+    pub invoice_number: Option<String>,
+    pub vat_minor: i64,
+    /// Negative minor units (money out), as stored.
+    pub amount_minor: i64,
+    pub reimbursable: bool,
+    pub reported_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BusinessReport {
+    pub currency: String,
+    pub from: String,
+    pub to: String,
+    pub rows: Vec<BusinessExpenseRow>,
+    pub row_count: i64,
+    pub total_minor: i64,
+    pub vat_minor: i64,
+    pub reimbursable_minor: i64,
+    pub reported_count: i64,
+}
+
 /// Balances per account: opening balance plus confirmed, non-merged, non-deleted
 /// rows. Pending rows are counted separately so the UI can show "3 chờ duyệt".
 pub fn account_balances(conn: &Connection, ledger_id: Uuid) -> Result<Vec<AccountBalance>> {
@@ -257,6 +305,215 @@ pub fn net_worth(conn: &Connection, ledger_id: Uuid) -> Result<Vec<(String, i64)
     }
     totals.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(totals)
+}
+
+/// Personal vs business expense split for a date range. Pending, merged,
+/// deleted and transfer rows never count; rows without a scope are reported
+/// separately so forgotten classifications cannot hide spending.
+pub fn scope_split(conn: &Connection, ledger_id: Uuid, from: &str, to: &str) -> Result<ScopeSplit> {
+    let mut stmt = conn.prepare(
+        "SELECT
+           COALESCE(SUM(CASE WHEN amount_minor > 0 AND scope = 'personal'
+                             THEN amount_minor ELSE 0 END), 0),
+           COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope = 'personal'
+                              THEN amount_minor ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN amount_minor > 0 AND scope = 'business'
+                             THEN amount_minor ELSE 0 END), 0),
+           COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope = 'business'
+                              THEN amount_minor ELSE 0 END), 0),
+           COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope IS NULL
+                              THEN amount_minor ELSE 0 END), 0)
+         FROM transactions
+         WHERE ledger_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL
+           AND merged_into_id IS NULL AND transfer_group_id IS NULL
+           AND occurred_date BETWEEN ?2 AND ?3",
+    )?;
+    let (personal_income, personal_expense, business_income, business_expense, unclassified) = stmt
+        .query_row(rusqlite::params![ledger_id.to_string(), from, to], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+    Ok(ScopeSplit {
+        currency: base_currency(conn, ledger_id)?.unwrap_or_else(|| "VND".into()),
+        personal_income_minor: personal_income,
+        personal_expense_minor: personal_expense,
+        business_income_minor: business_income,
+        business_expense_minor: business_expense,
+        unclassified_expense_minor: unclassified,
+    })
+}
+
+/// One point per month with the personal/business split (oldest first).
+pub fn monthly_scope_series(
+    conn: &Connection,
+    ledger_id: Uuid,
+    from: &str,
+    to: &str,
+) -> Result<Vec<MonthlyScopePoint>> {
+    let mut stmt = conn.prepare(
+        "SELECT substr(occurred_date, 1, 7) AS month,
+                COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope = 'personal'
+                                   THEN amount_minor ELSE 0 END), 0),
+                COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope = 'business'
+                                   THEN amount_minor ELSE 0 END), 0),
+                COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope IS NULL
+                                   THEN amount_minor ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN amount_minor > 0 THEN amount_minor ELSE 0 END), 0)
+         FROM transactions
+         WHERE ledger_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL
+           AND merged_into_id IS NULL AND transfer_group_id IS NULL
+           AND occurred_date BETWEEN ?2 AND ?3
+         GROUP BY month
+         ORDER BY month ASC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![ledger_id.to_string(), from, to], |row| {
+        Ok(MonthlyScopePoint {
+            month: row.get(0)?,
+            personal_expense_minor: row.get(1)?,
+            business_expense_minor: row.get(2)?,
+            unclassified_expense_minor: row.get(3)?,
+            income_minor: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// Confirmed business expenses in a range, oldest first, plus the totals the
+/// accountant export needs. `vat_minor` is included in `amount_minor`.
+pub fn business_report(
+    conn: &Connection,
+    ledger_id: Uuid,
+    from: &str,
+    to: &str,
+) -> Result<BusinessReport> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.occurred_date, t.note, c.name, a.name,
+                t.business_party, t.invoice_number, COALESCE(t.vat_minor, 0),
+                t.amount_minor, t.reimbursable, t.reported_at
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN categories c ON c.id = t.category_id
+         WHERE t.ledger_id = ?1 AND t.scope = 'business' AND t.amount_minor < 0
+           AND t.status = 'confirmed' AND t.deleted_at IS NULL
+           AND t.merged_into_id IS NULL AND t.transfer_group_id IS NULL
+           AND t.occurred_date BETWEEN ?2 AND ?3
+         ORDER BY t.occurred_date ASC, t.id ASC",
+    )?;
+    let rows = stmt
+        .query_map(rusqlite::params![ledger_id.to_string(), from, to], |row| {
+            Ok(BusinessExpenseRow {
+                id: parse_uuid(row.get::<_, String>(0)?)?,
+                occurred_date: row.get(1)?,
+                note: row.get(2)?,
+                category_name: row.get(3)?,
+                account_name: row.get(4)?,
+                business_party: row.get(5)?,
+                invoice_number: row.get(6)?,
+                vat_minor: row.get(7)?,
+                amount_minor: row.get(8)?,
+                reimbursable: row.get::<_, i64>(9)? != 0,
+                reported_at: row.get(10)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+
+    let mut total_minor = 0i64;
+    let mut vat_minor = 0i64;
+    let mut reimbursable_minor = 0i64;
+    let mut reported_count = 0i64;
+    for row in &rows {
+        total_minor += -row.amount_minor;
+        vat_minor += row.vat_minor;
+        if row.reimbursable {
+            reimbursable_minor += -row.amount_minor;
+        }
+        if row.reported_at.is_some() {
+            reported_count += 1;
+        }
+    }
+
+    Ok(BusinessReport {
+        currency: base_currency(conn, ledger_id)?.unwrap_or_else(|| "VND".into()),
+        from: from.to_string(),
+        to: to.to_string(),
+        row_count: rows.len() as i64,
+        rows,
+        total_minor,
+        vat_minor,
+        reimbursable_minor,
+        reported_count,
+    })
+}
+
+/// CSV for the accountant: UTF-8 BOM so Excel opens Vietnamese correctly,
+/// integers in VND (no separators), dates as `dd/mm/yyyy`.
+pub fn business_report_csv(report: &BusinessReport) -> String {
+    let mut out = String::from("\u{feff}");
+    out.push_str(
+        "Ngày,Diễn giải,Nhóm chi phí,Nhà cung cấp/Nhân viên,Số hóa đơn,\
+         Tiền hàng (VND),VAT (VND),Tổng thanh toán (VND),Tài khoản,Hoàn ứng,\
+         Đã gửi kế toán\r\n",
+    );
+    for row in &report.rows {
+        let total = -row.amount_minor;
+        let goods = total - row.vat_minor;
+        let fields = [
+            dmy(&row.occurred_date),
+            row.note.clone().unwrap_or_default(),
+            row.category_name.clone().unwrap_or_default(),
+            row.business_party.clone().unwrap_or_default(),
+            row.invoice_number.clone().unwrap_or_default(),
+            goods.to_string(),
+            row.vat_minor.to_string(),
+            total.to_string(),
+            row.account_name.clone(),
+            if row.reimbursable { "Có" } else { "Không" }.to_string(),
+            row.reported_at
+                .as_deref()
+                .map(|date| dmy(date.get(..10).unwrap_or(date)))
+                .unwrap_or_default(),
+        ];
+        out.push_str(&fields.map(|field| csv_escape(&field)).join(","));
+        out.push_str("\r\n");
+    }
+    let total_goods = report.total_minor - report.vat_minor;
+    let totals = [
+        "TỔNG CỘNG".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        total_goods.to_string(),
+        report.vat_minor.to_string(),
+        report.total_minor.to_string(),
+        String::new(),
+        report.reimbursable_minor.to_string(),
+        String::new(),
+    ];
+    out.push_str(&totals.map(|field| csv_escape(&field)).join(","));
+    out.push_str("\r\n");
+    out
+}
+
+fn dmy(iso: &str) -> String {
+    if iso.len() >= 10 {
+        format!("{}/{}/{}", &iso[8..10], &iso[5..7], &iso[0..4])
+    } else {
+        iso.to_string()
+    }
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.chars().any(|c| matches!(c, ',' | '"' | '\n' | '\r')) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
 }
 
 fn base_currency(conn: &Connection, ledger_id: Uuid) -> Result<Option<String>> {
@@ -446,5 +703,102 @@ mod tests {
         .unwrap();
         let drift = checkpoint_drift(db.conn(), ledger).unwrap();
         assert_eq!(drift[0].delta_minor, 800_000);
+    }
+
+    #[test]
+    fn personal_business_split_and_accountant_report() {
+        use xu_domain::transaction::ExpenseScope;
+
+        let (db, ledger, account) = fixture();
+        let food = db.find_category(ledger, "Ăn uống").unwrap().unwrap();
+        let equipment = db
+            .find_category(ledger, "Thiết bị, dụng cụ")
+            .unwrap()
+            .unwrap();
+        assert_eq!(equipment.scope.as_deref(), Some("business"));
+
+        // Existing fixture rows are unclassified (scope NULL).
+        let personal = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account, -5_000_000)
+                    .occurred_date("2026-12-08")
+                    .status(Status::Confirmed)
+                    .scope(ExpenseScope::Personal)
+                    .category(food.id),
+            )
+            .unwrap();
+        let business = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account, -2_000_000)
+                    .occurred_date("2026-12-09")
+                    .status(Status::Confirmed)
+                    .scope(ExpenseScope::Business)
+                    .category(equipment.id)
+                    .business_party("Công ty TNHH ABC")
+                    .invoice_number("HD-001")
+                    .vat_minor(181_818)
+                    .reimbursable(true),
+            )
+            .unwrap();
+        // Pending business rows must stay out of both report and totals.
+        db.create_transaction(
+            ledger,
+            NewTransaction::new(account, -9_000_000)
+                .occurred_date("2026-12-10")
+                .scope(ExpenseScope::Business),
+        )
+        .unwrap();
+
+        let split = scope_split(db.conn(), ledger, "2026-12-01", "2026-12-31").unwrap();
+        assert_eq!(split.personal_expense_minor, 5_000_000);
+        assert_eq!(split.business_expense_minor, 2_000_000);
+        assert_eq!(split.unclassified_expense_minor, 145_000);
+
+        let series = monthly_scope_series(db.conn(), ledger, "2026-12-01", "2026-12-31").unwrap();
+        assert_eq!(
+            series,
+            vec![MonthlyScopePoint {
+                month: "2026-12".into(),
+                personal_expense_minor: 5_000_000,
+                business_expense_minor: 2_000_000,
+                unclassified_expense_minor: 145_000,
+                income_minor: 10_000_000,
+            }]
+        );
+
+        let report = business_report(db.conn(), ledger, "2026-12-01", "2026-12-31").unwrap();
+        assert_eq!(report.row_count, 1);
+        assert_eq!(report.total_minor, 2_000_000);
+        assert_eq!(report.vat_minor, 181_818);
+        assert_eq!(report.reimbursable_minor, 2_000_000);
+        assert_eq!(
+            report.rows[0].category_name.as_deref(),
+            Some("Thiết bị, dụng cụ")
+        );
+        assert_eq!(report.reported_count, 0);
+
+        let csv = business_report_csv(&report);
+        assert!(csv.starts_with('\u{feff}'));
+        assert!(csv.contains("Công ty TNHH ABC,HD-001,1818182,181818,2000000"));
+        assert!(csv.contains("TỔNG CỘNG"));
+
+        assert_eq!(
+            db.mark_business_reported(ledger, "2026-12-01", "2026-12-31")
+                .unwrap(),
+            1
+        );
+        let reported = business_report(db.conn(), ledger, "2026-12-01", "2026-12-31").unwrap();
+        assert_eq!(reported.reported_count, 1);
+
+        db.set_transaction_scope(personal.id, Some(ExpenseScope::Business))
+            .unwrap();
+        let split = scope_split(db.conn(), ledger, "2026-12-01", "2026-12-31").unwrap();
+        assert_eq!(split.personal_expense_minor, 0);
+        assert_eq!(split.business_expense_minor, 7_000_000);
+
+        let moved = db.get_transaction(business.id).unwrap().unwrap();
+        assert_eq!(moved.scope, Some(ExpenseScope::Business));
     }
 }

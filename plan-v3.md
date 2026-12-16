@@ -2,18 +2,20 @@
 
 Dec 12, 2026 · Bản sửa sau đánh giá v2
 
+note: tên app là: Flowly và logo check file logo ![alt text](<Generated icon-1.svg>)(đưa file vào vị trí cần trong dự án).
+
 ## 0. Tóm tắt thay đổi so với v2
 
-| Vấn đề ở v2 | Sửa trong v3 |
-| --- | --- |
-| Lộ trình làm sync khi chưa có thiết bị thứ hai | **Windows-first**. Backup trước, sync chỉ khi có iPhone/Mac/PC thứ hai |
-| V1 Windows (ngân sách, mục tiêu, nợ, sao lưu) nằm sau iOS | Đưa V1 Windows lên trước iOS; iOS là nhánh độc lập |
-| Ước lượng 4–6 tuần cho việc đã tăng phạm vi | Ước lượng lại theo 2x; tổng Windows dùng được 5–7 tháng |
-| Schema thiếu `op_log.seq`, tags, import batch, checkpoint… | Chốt schema P0 ở mục 3, có DDL |
-| Dedup chéo nguồn chỉ là quy tắc mơ hồ | Thuật toán ghép một-một, ưu tiên trường, unmerge, test 2×2 |
-| Chưa chọn frontend stack | Chốt SvelteKit + Tailwind + shadcn-svelte (hoặc React + Mantine nếu đã quen) |
-| Nguồn dữ liệu được ghi "đã xác nhận" khi chưa có mẫu | Đổi thành **giả thuyết cần xác minh**; Giai đoạn 0 có checklist và ngưỡng go/no-go |
-| Không có thiết kế backup | Backup mã hóa + restore + test roundtrip là tiêu chí xong của Giai đoạn 2.5 |
+| Vấn đề ở v2                                                | Sửa trong v3                                                                       |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Lộ trình làm sync khi chưa có thiết bị thứ hai             | **Windows-first**. Backup trước, sync chỉ khi có iPhone/Mac/PC thứ hai             |
+| V1 Windows (ngân sách, mục tiêu, nợ, sao lưu) nằm sau iOS  | Đưa V1 Windows lên trước iOS; iOS là nhánh độc lập                                 |
+| Ước lượng 4–6 tuần cho việc đã tăng phạm vi                | Ước lượng lại theo 2x; tổng Windows dùng được 5–7 tháng                            |
+| Schema thiếu `op_log.seq`, tags, import batch, checkpoint… | Chốt schema P0 ở mục 3, có DDL                                                     |
+| Dedup chéo nguồn chỉ là quy tắc mơ hồ                      | Thuật toán ghép một-một, ưu tiên trường, unmerge, test 2×2                         |
+| Chưa chọn frontend stack                                   | Chốt SvelteKit + Tailwind + shadcn-svelte (hoặc React + Mantine nếu đã quen)       |
+| Nguồn dữ liệu được ghi "đã xác nhận" khi chưa có mẫu       | Đổi thành **giả thuyết cần xác minh**; Giai đoạn 0 có checklist và ngưỡng go/no-go |
+| Không có thiết kế backup                                   | Backup mã hóa + restore + test roundtrip là tiêu chí xong của Giai đoạn 2.5        |
 
 **Kết luận của v3:** sản phẩm thực tế là **ứng dụng Windows quản lý chi tiêu cá nhân, tự động một phần qua email MB, nhập sao kê Techcombank/ACB và lịch sử MoMo**. Sync và iOS là giai đoạn sau, chỉ bắt đầu khi có thiết bị thứ hai hoặc có Mac.
 
@@ -48,26 +50,26 @@ Một app local-first trên Windows để:
 
 ### 1.3 Phạm vi
 
-| Mức | Nhóm | Tính năng |
-| --- | --- | --- |
-| MVP | Tài khoản | Tiền mặt, ngân hàng, ví điện tử, thẻ tín dụng, tiết kiệm |
-| MVP | Giao dịch | Thu, chi, chuyển khoản nội bộ, ghi chú, tag |
-| MVP | Danh mục | Phân cấp, mặc định Việt Nam, tự thêm |
-| MVP | Nhập dữ liệu | Nhập tay, import sao kê CSV/Excel, import lịch sử MoMo |
-| MVP | Hàng chờ duyệt | Xác nhận hàng loạt, sửa danh mục, cờ nghi trùng |
-| MVP | Truy vấn | Tìm kiếm, lọc, sửa hàng loạt |
-| MVP | Tổng quan | Số dư, thu/chi tháng, top danh mục, độ phủ nguồn |
-| MVP | Bảo mật | SQLCipher, Windows Hello, xuất CSV/Excel |
-| MVP | Backup | Backup mã hóa, verify, restore |
-| V1 Windows | Ngân sách | Theo danh mục/tháng, cảnh báo 80%/100% |
-| V1 Windows | Định kỳ | Tiền nhà, subscription, lương; phát hiện khoản lặp |
-| V1 Windows | Mục tiêu | Quỹ tiết kiệm có tiến độ, hạn |
-| V1 Windows | Nợ cá nhân | Vay, cho vay, trả một phần |
-| V1 Windows | Đa tiền tệ | Tỷ giá theo ngày giao dịch |
-| V1 Windows | Đối soát | Checkpoint số dư, cảnh báo lệch |
-| Sau này | Sync | Khi có thiết bị thứ hai |
-| Sau này | iOS | Khi có Mac |
-| V2 | Nâng cao | Sankey, dự báo, bất thường, widget, OCR, PDF |
+| Mức        | Nhóm           | Tính năng                                                |
+| ---------- | -------------- | -------------------------------------------------------- |
+| MVP        | Tài khoản      | Tiền mặt, ngân hàng, ví điện tử, thẻ tín dụng, tiết kiệm |
+| MVP        | Giao dịch      | Thu, chi, chuyển khoản nội bộ, ghi chú, tag              |
+| MVP        | Danh mục       | Phân cấp, mặc định Việt Nam, tự thêm                     |
+| MVP        | Nhập dữ liệu   | Nhập tay, import sao kê CSV/Excel, import lịch sử MoMo   |
+| MVP        | Hàng chờ duyệt | Xác nhận hàng loạt, sửa danh mục, cờ nghi trùng          |
+| MVP        | Truy vấn       | Tìm kiếm, lọc, sửa hàng loạt                             |
+| MVP        | Tổng quan      | Số dư, thu/chi tháng, top danh mục, độ phủ nguồn         |
+| MVP        | Bảo mật        | SQLCipher, Windows Hello, xuất CSV/Excel                 |
+| MVP        | Backup         | Backup mã hóa, verify, restore                           |
+| V1 Windows | Ngân sách      | Theo danh mục/tháng, cảnh báo 80%/100%                   |
+| V1 Windows | Định kỳ        | Tiền nhà, subscription, lương; phát hiện khoản lặp       |
+| V1 Windows | Mục tiêu       | Quỹ tiết kiệm có tiến độ, hạn                            |
+| V1 Windows | Nợ cá nhân     | Vay, cho vay, trả một phần                               |
+| V1 Windows | Đa tiền tệ     | Tỷ giá theo ngày giao dịch                               |
+| V1 Windows | Đối soát       | Checkpoint số dư, cảnh báo lệch                          |
+| Sau này    | Sync           | Khi có thiết bị thứ hai                                  |
+| Sau này    | iOS            | Khi có Mac                                               |
+| V2         | Nâng cao       | Sankey, dự báo, bất thường, widget, OCR, PDF             |
 
 **Ngoài phạm vi:** đa người dùng có phân quyền, server trung tâm, hóa đơn/công nợ (Phụ lục D), hóa đơn điện tử hợp lệ với cơ quan thuế, liên kết ngân hàng bằng tài khoản internet banking.
 
@@ -75,17 +77,17 @@ Một app local-first trên Windows để:
 
 ## 2. Quyết định nền tảng
 
-| Hạng mục | Quyết định |
-| --- | --- |
-| Nền tảng chính | **Windows 10/11**, Tauri 2 + WebView2 |
-| Ngôn ngữ lõi | Rust |
-| UI Windows | Svelte 5 + SvelteKit (adapter-static) + Tailwind + shadcn-svelte; TypeScript |
-| Phương án UI thay thế | React + Vite + Mantine nếu bạn đã quen React hơn Svelte |
-| Lưu trữ | SQLite + SQLCipher, WAL |
-| Vị trí DB | `%LOCALAPPDATA%\Xu\xu.db` — **không** đặt trong OneDrive |
-| iOS | SwiftUI + UniFFI, chỉ khi có Mac |
-| Sync | S3-compatible, chỉ khi có thiết bị thứ hai |
-| Tên làm việc | **Xu** (kiểm tra trùng App Store/crates.io trước khi cam kết) |
+| Hạng mục              | Quyết định                                                                   |
+| --------------------- | ---------------------------------------------------------------------------- |
+| Nền tảng chính        | **Windows 10/11**, Tauri 2 + WebView2                                        |
+| Ngôn ngữ lõi          | Rust                                                                         |
+| UI Windows            | Svelte 5 + SvelteKit (adapter-static) + Tailwind + shadcn-svelte; TypeScript |
+| Phương án UI thay thế | React + Vite + Mantine nếu bạn đã quen React hơn Svelte                      |
+| Lưu trữ               | SQLite + SQLCipher, WAL                                                      |
+| Vị trí DB             | `%LOCALAPPDATA%\Xu\xu.db` — **không** đặt trong OneDrive                     |
+| iOS                   | SwiftUI + UniFFI, chỉ khi có Mac                                             |
+| Sync                  | S3-compatible, chỉ khi có thiết bị thứ hai                                   |
+| Tên làm việc          | **Xu** (kiểm tra trùng App Store/crates.io trước khi cam kết)                |
 
 ### 2.1 Cấu trúc workspace
 
@@ -661,13 +663,13 @@ Thứ tự và quy tắc:
 
 **Ưu tiên trường khi gộp**
 
-| Trường | Nguồn thắng |
-| --- | --- |
-| `amount_minor`, `balance_after_minor`, `external_ref`, `occurred_at`, `occurred_date`, `status` | Ngân hàng/import |
-| `merchant_id`, `channel`, `note` | Wallet |
-| `category_id`, tag, ghi chú người dùng | Người dùng sửa tay |
-| `sources_json` | Hợp của tất cả |
-| `raw_event_id` | Bản ghi ngân hàng (nguồn sự thật) |
+| Trường                                                                                          | Nguồn thắng                       |
+| ----------------------------------------------------------------------------------------------- | --------------------------------- |
+| `amount_minor`, `balance_after_minor`, `external_ref`, `occurred_at`, `occurred_date`, `status` | Ngân hàng/import                  |
+| `merchant_id`, `channel`, `note`                                                                | Wallet                            |
+| `category_id`, tag, ghi chú người dùng                                                          | Người dùng sửa tay                |
+| `sources_json`                                                                                  | Hợp của tất cả                    |
+| `raw_event_id`                                                                                  | Bản ghi ngân hàng (nguồn sự thật) |
 
 - Bản sống sót: bản ngân hàng nếu có; nếu không, bản có UUIDv7 nhỏ hơn.
 - Bản bị gộp: `merged_into_id` trỏ bản sống, `deleted_at` được set; giữ raw event để unmerge.
@@ -705,15 +707,15 @@ Thứ tự và quy tắc:
 
 > Đây là **giả thuyết** cho đến khi Giai đoạn 0 thu đủ mẫu. Không khóa kiến trúc vào bảng này.
 
-| Nguồn | Cách bắt | Độ phủ dự kiến | Trạng thái |
-| --- | --- | --- | --- |
-| MB | Email giao dịch → IMAP | Gần realtime, một phần giao dịch | Cần xác minh mẫu/định dạng/độ trễ |
-| Techcombank | Sao kê định kỳ | Trễ theo sao kê | Cần xác minh CSV/Excel/PDF |
-| ACB | Sao kê định kỳ | Trễ theo sao kê | Cần xác minh CSV/Excel/PDF |
-| MoMo | Xuất lịch sử theo lô | Trễ, thủ công | Cần xác minh định dạng |
-| Apple Pay | Không có nguồn riêng; nhãn trên giao dịch thẻ | Theo tài khoản gốc | Cần map thẻ |
-| VNPay | Không có nguồn riêng; nhãn theo nội dung | Theo tài khoản gốc | Cần map tài khoản |
-| Shortcuts | App Intent trên iOS | Chưa dùng | Chỉ khi có Mac |
+| Nguồn       | Cách bắt                                      | Độ phủ dự kiến                   | Trạng thái                        |
+| ----------- | --------------------------------------------- | -------------------------------- | --------------------------------- |
+| MB          | Email giao dịch → IMAP                        | Gần realtime, một phần giao dịch | Cần xác minh mẫu/định dạng/độ trễ |
+| Techcombank | Sao kê định kỳ                                | Trễ theo sao kê                  | Cần xác minh CSV/Excel/PDF        |
+| ACB         | Sao kê định kỳ                                | Trễ theo sao kê                  | Cần xác minh CSV/Excel/PDF        |
+| MoMo        | Xuất lịch sử theo lô                          | Trễ, thủ công                    | Cần xác minh định dạng            |
+| Apple Pay   | Không có nguồn riêng; nhãn trên giao dịch thẻ | Theo tài khoản gốc               | Cần map thẻ                       |
+| VNPay       | Không có nguồn riêng; nhãn theo nội dung      | Theo tài khoản gốc               | Cần map tài khoản                 |
+| Shortcuts   | App Intent trên iOS                           | Chưa dùng                        | Chỉ khi có Mac                    |
 
 **Ngưỡng go/no-go của Giai đoạn 0:** nếu các nguồn trên phủ **< 80% giao dịch/tháng** hoặc cần **> 30 phút/tháng** nhập tay, cắt phạm vi hoặc dừng dự án. Không tự huyễn hoặc về "tự động".
 
@@ -841,14 +843,14 @@ Không triển khai sync khi chỉ có một máy Windows. Khi có iPhone/Mac/PC
 
 ### 8.1 Mô hình mối đe dọa
 
-| Mối đe dọa | Giảm thiểu |
-| --- | --- |
-| Mất máy/trộm máy | SQLCipher, khóa trong DPAPI, Hello, auto-lock |
-| File DB bị copy | SQLCipher; không lưu khóa cạnh DB |
-| Email/token bị lộ | Credential Manager; không log; quyền đọc tối thiểu |
-| Backup bị lộ | Mã hóa backup; mật khẩu riêng; recovery key |
-| Sync store bị đọc | E2E AEAD; metadata tối thiểu |
-| Mất mật khẩu | Recovery key; tài liệu rõ; backup định kỳ |
+| Mối đe dọa                  | Giảm thiểu                                                 |
+| --------------------------- | ---------------------------------------------------------- |
+| Mất máy/trộm máy            | SQLCipher, khóa trong DPAPI, Hello, auto-lock              |
+| File DB bị copy             | SQLCipher; không lưu khóa cạnh DB                          |
+| Email/token bị lộ           | Credential Manager; không log; quyền đọc tối thiểu         |
+| Backup bị lộ                | Mã hóa backup; mật khẩu riêng; recovery key                |
+| Sync store bị đọc           | E2E AEAD; metadata tối thiểu                               |
+| Mất mật khẩu                | Recovery key; tài liệu rõ; backup định kỳ                  |
 | Người dùng Windows bị chiếm | DPAPI chỉ bảo vệ khi tài khoản còn nguyên; ghi rõ giới hạn |
 
 ### 8.2 Quy tắc
@@ -894,16 +896,16 @@ Không triển khai sync khi chỉ có một máy Windows. Khi có iPhone/Mac/PC
 
 Ước lượng cho một người, 10–15 giờ/tuần, đã có nền tảng lập trình.
 
-| Giai đoạn | Nội dung | Ước lượng thực tế | Xong khi |
-| --- | --- | --- | --- |
-| 0 | Xác minh nguồn, chốt schema, chọn stack, dựng workspace | 2–3 tuần | Có source matrix, quyết định go/no-go, schema freeze, build SQLCipher hello-world |
-| 1 | Lõi + CLI + storage + parser + import + dedup + queue | 8–12 tuần | Import được file thật; property/snapshot test xanh |
-| 2 | Windows MVP: UI, dashboard, duyệt, Hello, email IMAP | 8–12 tuần | Dùng hằng ngày 2 tuần; không nhập tay nhiều hơn trước |
-| 2.5 | Backup/restore, reconciliation, export, single-instance, crash safety | 2–3 tuần | Restore thành công trên máy sạch; backup cuối < 7 ngày |
-| 3 | V1 Windows: ngân sách, định kỳ, mục tiêu, nợ, đa tiền tệ | 8–12 tuần | Đối soát báo lệch đúng khi xóa thử một giao dịch |
-| 4 | Sync (khi có thiết bị thứ hai) | 10–16 tuần | Hội tụ với thứ tự ngẫu nhiên; mất mạng không hỏng dữ liệu |
-| 5 | iOS (khi có Mac) | 10–16 tuần | SMS thật → Windows qua sync, không nhập tay |
-| 6 | V2 | Tùy chọn | Theo nhu cầu |
+| Giai đoạn | Nội dung                                                              | Ước lượng thực tế | Xong khi                                                                          |
+| --------- | --------------------------------------------------------------------- | ----------------- | --------------------------------------------------------------------------------- |
+| 0         | Xác minh nguồn, chốt schema, chọn stack, dựng workspace               | 2–3 tuần          | Có source matrix, quyết định go/no-go, schema freeze, build SQLCipher hello-world |
+| 1         | Lõi + CLI + storage + parser + import + dedup + queue                 | 8–12 tuần         | Import được file thật; property/snapshot test xanh                                |
+| 2         | Windows MVP: UI, dashboard, duyệt, Hello, email IMAP                  | 8–12 tuần         | Dùng hằng ngày 2 tuần; không nhập tay nhiều hơn trước                             |
+| 2.5       | Backup/restore, reconciliation, export, single-instance, crash safety | 2–3 tuần          | Restore thành công trên máy sạch; backup cuối < 7 ngày                            |
+| 3         | V1 Windows: ngân sách, định kỳ, mục tiêu, nợ, đa tiền tệ              | 8–12 tuần         | Đối soát báo lệch đúng khi xóa thử một giao dịch                                  |
+| 4         | Sync (khi có thiết bị thứ hai)                                        | 10–16 tuần        | Hội tụ với thứ tự ngẫu nhiên; mất mạng không hỏng dữ liệu                         |
+| 5         | iOS (khi có Mac)                                                      | 10–16 tuần        | SMS thật → Windows qua sync, không nhập tay                                       |
+| 6         | V2                                                                    | Tùy chọn          | Theo nhu cầu                                                                      |
 
 **Tổng:**
 
@@ -971,18 +973,18 @@ Không triển khai sync khi chỉ có một máy Windows. Khi có iPhone/Mac/PC
 
 ## 12. Rủi ro chính
 
-| Rủi ro | Xác suất | Hệ quả | Giảm thiểu |
-| --- | --- | --- | --- |
-| MB email không đủ phủ hoặc không có số dư | 40–50% | Giá trị tự động giảm | Xác minh mẫu sớm; dự phòng sao kê |
-| Sao kê TCB/ACB chỉ có PDF | 40–50% | Chặn import MVP | Kiểm tra Phase 0; manual CSV hoặc PDF parser |
-| MoMo export là PDF/ảnh | 30–40% | Nhập tay nhiều | Kiểm tra mẫu; chấp nhận nhập tay |
-| Email OAuth/IMAP khó | 30–40% | Trễ Phase 2 | App password trước; OAuth sau; spike 2 ngày |
-| Dedup gộp sai | 30–40% | Sai số dư | Ghép một-một; ambiguous thì flag; test 2×2 |
-| Sync phức tạp | 60% | Trễ | Hoãn đến khi có thiết bị 2; backup trước |
-| Scope creep | 60% | Không xong | Cắt V2; quy tắc 1,5x; không thêm feature giữa phase |
-| Mất khóa/mật khẩu | 20–30% | Mất dữ liệu | Recovery key; backup; cảnh báo |
-| SQLCipher build lỗi | 20–30% | Trễ | Spike ngay Phase 0; dùng bundled vendored OpenSSL |
-| Không có Mac | 100% hiện tại | Không có iOS | Windows-first; iOS khi có Mac |
+| Rủi ro                                    | Xác suất      | Hệ quả               | Giảm thiểu                                          |
+| ----------------------------------------- | ------------- | -------------------- | --------------------------------------------------- |
+| MB email không đủ phủ hoặc không có số dư | 40–50%        | Giá trị tự động giảm | Xác minh mẫu sớm; dự phòng sao kê                   |
+| Sao kê TCB/ACB chỉ có PDF                 | 40–50%        | Chặn import MVP      | Kiểm tra Phase 0; manual CSV hoặc PDF parser        |
+| MoMo export là PDF/ảnh                    | 30–40%        | Nhập tay nhiều       | Kiểm tra mẫu; chấp nhận nhập tay                    |
+| Email OAuth/IMAP khó                      | 30–40%        | Trễ Phase 2          | App password trước; OAuth sau; spike 2 ngày         |
+| Dedup gộp sai                             | 30–40%        | Sai số dư            | Ghép một-một; ambiguous thì flag; test 2×2          |
+| Sync phức tạp                             | 60%           | Trễ                  | Hoãn đến khi có thiết bị 2; backup trước            |
+| Scope creep                               | 60%           | Không xong           | Cắt V2; quy tắc 1,5x; không thêm feature giữa phase |
+| Mất khóa/mật khẩu                         | 20–30%        | Mất dữ liệu          | Recovery key; backup; cảnh báo                      |
+| SQLCipher build lỗi                       | 20–30%        | Trễ                  | Spike ngay Phase 0; dùng bundled vendored OpenSSL   |
+| Không có Mac                              | 100% hiện tại | Không có iOS         | Windows-first; iOS khi có Mac                       |
 
 ---
 
@@ -1012,16 +1014,16 @@ Không triển khai sync khi chỉ có một máy Windows. Khi có iPhone/Mac/PC
 
 ## Phụ lục A. Op types và hòa giải xung đột
 
-| Op | Payload | Quy tắc |
-| --- | --- | --- |
-| `create` | Full entity | ID UUIDv7; HLC mới |
-| `patch` | JSON patch theo trường | LWW theo từng trường; HLC lớn hơn thắng; tie-break `device_id` |
-| `delete` | `{}` | Tombstone; xóa là cuối cùng; chỉ `restore` tường minh mới hồi sinh |
-| `restore` | `{}` | HLC mới; chỉ người dùng thao tác |
-| `merge` | `{survivor_id, merged_id, sources}` | Deterministic; bản bị gộp set `merged_into_id` + `deleted_at` |
-| `unmerge` | `{survivor_id, merged_id}` | Khôi phục bản bị gộp; tính lại số dư |
-| `transfer_link` | `{group_id, from_id, to_id, rate}` | Chỉ khi cả hai vế tồn tại; status proposed/confirmed |
-| `transfer_unlink` | `{group_id}` | Status broken; không tự sửa vế |
+| Op                | Payload                             | Quy tắc                                                            |
+| ----------------- | ----------------------------------- | ------------------------------------------------------------------ |
+| `create`          | Full entity                         | ID UUIDv7; HLC mới                                                 |
+| `patch`           | JSON patch theo trường              | LWW theo từng trường; HLC lớn hơn thắng; tie-break `device_id`     |
+| `delete`          | `{}`                                | Tombstone; xóa là cuối cùng; chỉ `restore` tường minh mới hồi sinh |
+| `restore`         | `{}`                                | HLC mới; chỉ người dùng thao tác                                   |
+| `merge`           | `{survivor_id, merged_id, sources}` | Deterministic; bản bị gộp set `merged_into_id` + `deleted_at`      |
+| `unmerge`         | `{survivor_id, merged_id}`          | Khôi phục bản bị gộp; tính lại số dư                               |
+| `transfer_link`   | `{group_id, from_id, to_id, rate}`  | Chỉ khi cả hai vế tồn tại; status proposed/confirmed               |
+| `transfer_unlink` | `{group_id}`                        | Status broken; không tự sửa vế                                     |
 
 **Ngoại lệ của LWW theo trường:**
 
@@ -1032,27 +1034,27 @@ Không triển khai sync khi chỉ có một máy Windows. Khi có iPhone/Mac/PC
 
 **Ma trận xung đột tối thiểu**
 
-| Tình huống | Kết quả |
-| --- | --- |
-| Sửa amount ở hai thiết bị | HLC lớn hơn thắng; ghi conflict log để người dùng xem |
-| Sửa category và note ở hai thiết bị | Cả hai áp dụng (khác trường) |
-| Xóa vs sửa | Xóa thắng; sửa bị bỏ; có thể restore |
-| Hai thiết bị cùng ingest một giao dịch | Dedup theo `external_ref`/hash; deterministic |
-| Sửa một vế chuyển khoản | Nhóm `broken`; cảnh báo; người dùng quyết định |
-| Dedup sau merge | Chạy lại; idempotent; không tạo cặp mới nếu đã merge |
+| Tình huống                             | Kết quả                                               |
+| -------------------------------------- | ----------------------------------------------------- |
+| Sửa amount ở hai thiết bị              | HLC lớn hơn thắng; ghi conflict log để người dùng xem |
+| Sửa category và note ở hai thiết bị    | Cả hai áp dụng (khác trường)                          |
+| Xóa vs sửa                             | Xóa thắng; sửa bị bỏ; có thể restore                  |
+| Hai thiết bị cùng ingest một giao dịch | Dedup theo `external_ref`/hash; deterministic         |
+| Sửa một vế chuyển khoản                | Nhóm `broken`; cảnh báo; người dùng quyết định        |
+| Dedup sau merge                        | Chạy lại; idempotent; không tạo cặp mới nếu đã merge  |
 
 ---
 
 ## Phụ lục B. Mẫu source matrix
 
-| Nguồn | Định dạng | Trường có được | Số dư | Mã giao dịch | Độ trễ | Độ phủ | Nhập tay/tháng |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| MB email |  |  |  |  |  |  |  |
-| Techcombank |  |  |  |  |  |  |  |
-| ACB |  |  |  |  |  |  |  |
-| MoMo |  |  |  |  |  |  |  |
-| Apple Pay |  |  |  |  |  |  |  |
-| VNPay |  |  |  |  |  |  |  |
+| Nguồn       | Định dạng | Trường có được | Số dư | Mã giao dịch | Độ trễ | Độ phủ | Nhập tay/tháng |
+| ----------- | --------- | -------------- | ----- | ------------ | ------ | ------ | -------------- |
+| MB email    |           |                |       |              |        |        |                |
+| Techcombank |           |                |       |              |        |        |                |
+| ACB         |           |                |       |              |        |        |                |
+| MoMo        |           |                |       |              |        |        |                |
+| Apple Pay   |           |                |       |              |        |        |                |
+| VNPay       |           |                |       |              |        |        |                |
 
 ---
 

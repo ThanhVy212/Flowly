@@ -13,6 +13,8 @@ pub struct Category {
     pub parent_id: Option<Uuid>,
     pub name: String,
     pub kind: String,
+    /// `personal`, `business` or `None` (shared by both).
+    pub scope: Option<String>,
     pub sort_order: i64,
     pub icon: Option<String>,
     pub color: Option<String>,
@@ -27,10 +29,29 @@ impl Db {
         parent_id: Option<Uuid>,
         sort_order: i64,
     ) -> Result<Category> {
+        self.create_category_scoped(ledger_id, name, kind, parent_id, sort_order, None)
+    }
+
+    pub fn create_category_scoped(
+        &self,
+        ledger_id: Uuid,
+        name: &str,
+        kind: &str,
+        parent_id: Option<Uuid>,
+        sort_order: i64,
+        scope: Option<&str>,
+    ) -> Result<Category> {
         if kind != "income" && kind != "expense" {
             return Err(StorageError::Other(format!(
                 "invalid category kind: {kind}"
             )));
+        }
+        if let Some(scope) = scope {
+            if scope != "personal" && scope != "business" {
+                return Err(StorageError::Other(format!(
+                    "invalid category scope: {scope}"
+                )));
+            }
         }
         let category = Category {
             id: Uuid::now_v7(),
@@ -38,6 +59,7 @@ impl Db {
             parent_id,
             name: name.to_string(),
             kind: kind.to_string(),
+            scope: scope.map(str::to_string),
             sort_order,
             icon: None,
             color: None,
@@ -46,15 +68,16 @@ impl Db {
         let tx = self.conn().unchecked_transaction()?;
         tx.execute(
             "INSERT INTO categories
-               (id, ledger_id, parent_id, name, kind, sort_order, icon, color,
+               (id, ledger_id, parent_id, name, kind, scope, sort_order, icon, color,
                 created_at, updated_at, device_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             rusqlite::params![
                 category.id.to_string(),
                 category.ledger_id.to_string(),
                 category.parent_id.map(|p| p.to_string()),
                 category.name,
                 category.kind,
+                category.scope,
                 category.sort_order,
                 category.icon,
                 category.color,
@@ -78,7 +101,7 @@ impl Db {
 
     pub fn list_categories(&self, ledger_id: Uuid) -> Result<Vec<Category>> {
         let mut stmt = self.conn().prepare(
-            "SELECT id, ledger_id, parent_id, name, kind, sort_order, icon, color
+            "SELECT id, ledger_id, parent_id, name, kind, scope, sort_order, icon, color
              FROM categories WHERE ledger_id = ?1 AND deleted_at IS NULL
              ORDER BY kind, sort_order, name",
         )?;
@@ -90,7 +113,7 @@ impl Db {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, ledger_id, parent_id, name, kind, sort_order, icon, color
+                "SELECT id, ledger_id, parent_id, name, kind, scope, sort_order, icon, color
                  FROM categories
                  WHERE ledger_id = ?1 AND name = ?2 AND deleted_at IS NULL
                  LIMIT 1",
@@ -118,6 +141,7 @@ fn map_category(row: &rusqlite::Row<'_>) -> rusqlite::Result<Category> {
         parent_id: crate::repo::get_opt_uuid(row, "parent_id")?,
         name: row.get("name")?,
         kind: row.get("kind")?,
+        scope: row.get("scope")?,
         sort_order: row.get("sort_order")?,
         icon: row.get("icon")?,
         color: row.get("color")?,

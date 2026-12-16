@@ -13,13 +13,14 @@ use clap::{Parser, Subcommand, ValueEnum};
 use uuid::Uuid;
 
 use xu_analytics::{
-    account_balances, cashflow, checkpoint_drift, monthly_series, net_worth, top_categories,
+    account_balances, business_report, business_report_csv, cashflow, checkpoint_drift,
+    monthly_scope_series, monthly_series, net_worth, top_categories,
 };
 use xu_categorize::{RuleInput, build_default_rules, matching_rule};
 use xu_domain::account::AccountType;
 use xu_domain::money::{Currency, Money};
 use xu_domain::timeutil::now_local_date_string;
-use xu_domain::transaction::{Source, Status};
+use xu_domain::transaction::{ExpenseScope, Source, Status};
 use xu_domain::{OPLOG_FORMAT_VERSION, SCHEMA_VERSION};
 use xu_ingest::amount::parse_amount_minor;
 use xu_ingest::service::Ingestor;
@@ -155,6 +156,21 @@ impl From<AccountTypeArg> for AccountType {
     }
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ScopeArg {
+    Personal,
+    Business,
+}
+
+impl ScopeArg {
+    fn domain(self) -> ExpenseScope {
+        match self {
+            Self::Personal => ExpenseScope::Personal,
+            Self::Business => ExpenseScope::Business,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum TxnCmd {
     Add {
@@ -174,6 +190,20 @@ enum TxnCmd {
         category: Option<String>,
         #[arg(long)]
         source: Option<String>,
+        /// Phân loại: chi tiêu cá nhân hay chi phí doanh nghiệp.
+        #[arg(long, value_enum)]
+        scope: Option<ScopeArg>,
+        /// Nhà cung cấp / nhân viên nhận ứng lương (chỉ cho chi phí DN).
+        #[arg(long)]
+        party: Option<String>,
+        #[arg(long)]
+        invoice: Option<String>,
+        /// VAT đã bao gồm trong số tiền, ví dụ "181.818".
+        #[arg(long, allow_hyphen_values = true)]
+        vat: Option<String>,
+        /// Khoản cần hoàn ứng / xuất toán cho kế toán.
+        #[arg(long)]
+        reimbursable: bool,
         #[arg(long)]
         confirm: bool,
     },
@@ -184,6 +214,8 @@ enum TxnCmd {
         to: Option<String>,
         #[arg(long)]
         account: Option<String>,
+        #[arg(long, value_enum)]
+        scope: Option<ScopeArg>,
         #[arg(long, default_value_t = 30)]
         limit: u32,
     },
@@ -194,6 +226,12 @@ enum TxnCmd {
     SetCategory {
         id: String,
         category: String,
+    },
+    /// Đổi phân loại cá nhân / doanh nghiệp.
+    Scope {
+        id: String,
+        #[arg(value_enum)]
+        scope: ScopeArg,
     },
     /// Xóa mềm một giao dịch (dữ liệu vẫn còn trong backup).
     Delete {
@@ -233,6 +271,22 @@ enum ReportCmd {
         from: Option<String>,
         #[arg(long)]
         to: Option<String>,
+    },
+    /// Cá nhân vs doanh nghiệp theo từng tháng, so cùng kỳ năm trước.
+    Scope {
+        #[arg(long)]
+        year: Option<i32>,
+    },
+    /// Danh sách chi phí doanh nghiệp để gửi kế toán (CSV tuỳ chọn).
+    Business {
+        /// Tháng dạng YYYY-MM (mặc định tháng này).
+        #[arg(long)]
+        month: Option<String>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// Đánh dấu các dòng đã gửi kế toán (reported_at).
+        #[arg(long)]
+        mark_reported: bool,
     },
     /// Lệch số dư so với checkpoint sao kê.
     Drift,
@@ -430,6 +484,11 @@ fn run() -> Result<()> {
                     note,
                     category,
                     source,
+                    scope,
+                    party,
+                    invoice,
+                    vat,
+                    reimbursable,
                     confirm,
                 } => {
                     let account = find_account(&db, ledger.id, &account)?;
@@ -468,18 +527,39 @@ fn run() -> Result<()> {
                     if let Some(source) = source {
                         new = new.source(source.parse::<Source>()?);
                     }
+                    if let Some(scope) = scope {
+                        new = new.scope(scope.domain());
+                    }
+                    if let Some(party) = party {
+                        new = new.business_party(party);
+                    }
+                    if let Some(invoice) = invoice {
+                        new = new.invoice_number(invoice);
+                    }
+                    if let Some(vat) = vat {
+                        let vat_minor = parse_amount_minor(&vat, &currency_obj)
+                            .ok_or_else(|| anyhow!("không đọc được VAT: {vat}"))?;
+                        new = new.vat_minor(vat_minor.abs());
+                    }
+                    if reimbursable {
+                        new = new.reimbursable(true);
+                    }
                     let txn = db.create_transaction(ledger.id, new)?;
                     println!(
-                        "Đã tạo giao dịch {} — {} ({})",
+                        "Đã tạo giao dịch {} — {} ({}){}",
                         txn.id,
                         format_minor(txn.amount_minor, &txn.currency),
-                        txn.status.as_str()
+                        txn.status.as_str(),
+                        txn.scope
+                            .map(|scope| format!(" [{}]", scope.as_str()))
+                            .unwrap_or_default()
                     );
                 }
                 TxnCmd::List {
                     from,
                     to,
                     account,
+                    scope,
                     limit,
                 } => {
                     let account_id = match account {
@@ -490,6 +570,7 @@ fn run() -> Result<()> {
                         from_date: from,
                         to_date: to,
                         account_id,
+                        scope: scope.map(ScopeArg::domain),
                         limit,
                         ..Default::default()
                     };
@@ -507,6 +588,17 @@ fn run() -> Result<()> {
                     let category = find_category(&db, ledger.id, &category)?;
                     db.set_transaction_category(id, category)?;
                     println!("Đã gán danh mục cho giao dịch {id}.");
+                }
+                TxnCmd::Scope { id, scope } => {
+                    let id = resolve_id(&db, ledger.id, &id)?;
+                    db.set_transaction_scope(id, Some(scope.domain()))?;
+                    println!(
+                        "Đã đặt giao dịch {id} là {}.",
+                        match scope {
+                            ScopeArg::Personal => "cá nhân",
+                            ScopeArg::Business => "doanh nghiệp",
+                        }
+                    );
                 }
                 TxnCmd::Delete { id } => {
                     let id = resolve_id(&db, ledger.id, &id)?;
@@ -669,6 +761,125 @@ fn run() -> Result<()> {
                             format_minor(point.expense_minor, "VND"),
                             format_minor(point.net_minor, "VND")
                         );
+                    }
+                }
+                ReportCmd::Scope { year } => {
+                    let year = year.unwrap_or_else(|| current_year());
+                    let current = monthly_scope_series(
+                        db.conn(),
+                        ledger.id,
+                        &format!("{year}-01-01"),
+                        &format!("{year}-12-31"),
+                    )?;
+                    let previous = monthly_scope_series(
+                        db.conn(),
+                        ledger.id,
+                        &format!("{}-01-01", year - 1),
+                        &format!("{}-12-31", year - 1),
+                    )?;
+                    let previous_by_month: HashMap<&str, i64> = previous
+                        .iter()
+                        .map(|point| (&point.month[5..], point.personal_expense_minor))
+                        .collect();
+
+                    println!("Chi tiêu theo tháng — {year}");
+                    println!(
+                        "{:<8} {:>15} {:>15} {:>15} {:>15}  {}",
+                        "Tháng",
+                        "Cá nhân",
+                        "Doanh nghiệp",
+                        "Chưa loại",
+                        "Thu nhập",
+                        "CN so cùng kỳ"
+                    );
+                    let mut totals = [0i64; 4];
+                    let mut any = false;
+                    for month in 1..=12u8 {
+                        let key = format!("{year}-{month:02}");
+                        let Some(point) = current.iter().find(|point| point.month == key) else {
+                            continue;
+                        };
+                        any = true;
+                        totals[0] += point.personal_expense_minor;
+                        totals[1] += point.business_expense_minor;
+                        totals[2] += point.unclassified_expense_minor;
+                        totals[3] += point.income_minor;
+                        let comparison = match previous_by_month.get(&key[5..]) {
+                            Some(&0) | None => "—".to_string(),
+                            Some(&before) => {
+                                let delta = point.personal_expense_minor - before;
+                                let percent = delta as f64 * 100.0 / before as f64;
+                                format!("{} ({percent:+.0}%)", format_minor(delta, "VND"))
+                            }
+                        };
+                        println!(
+                            "{:<8} {:>15} {:>15} {:>15} {:>15}  {}",
+                            key,
+                            format_minor(point.personal_expense_minor, "VND"),
+                            format_minor(point.business_expense_minor, "VND"),
+                            format_minor(point.unclassified_expense_minor, "VND"),
+                            format_minor(point.income_minor, "VND"),
+                            comparison
+                        );
+                    }
+                    if !any {
+                        println!("(chưa có giao dịch đã duyệt trong {year})");
+                    } else {
+                        println!(
+                            "{:<8} {:>15} {:>15} {:>15} {:>15}",
+                            "TỔNG",
+                            format_minor(totals[0], "VND"),
+                            format_minor(totals[1], "VND"),
+                            format_minor(totals[2], "VND"),
+                            format_minor(totals[3], "VND")
+                        );
+                    }
+                }
+                ReportCmd::Business {
+                    month,
+                    csv,
+                    mark_reported,
+                } => {
+                    let (label, from, to) = month_bounds(month)?;
+                    if mark_reported {
+                        let marked = db.mark_business_reported(ledger.id, &from, &to)?;
+                        println!("Đã đánh dấu {marked} giao dịch doanh nghiệp là đã gửi kế toán.");
+                    }
+                    let report = business_report(db.conn(), ledger.id, &from, &to)?;
+                    println!(
+                        "Chi phí doanh nghiệp tháng {label} — {} dòng, tổng {} (VAT {})",
+                        report.row_count,
+                        format_minor(report.total_minor, &report.currency),
+                        format_minor(report.vat_minor, &report.currency)
+                    );
+                    if report.rows.is_empty() {
+                        println!("(chưa có khoản chi doanh nghiệp đã duyệt)");
+                    } else {
+                        for row in &report.rows {
+                            println!(
+                                "{}  {:>14}  VAT {:>12}  {:<24} {:<22} {}",
+                                display_date(&row.occurred_date),
+                                format_minor(-row.amount_minor, &report.currency),
+                                format_minor(row.vat_minor, &report.currency),
+                                row.category_name.as_deref().unwrap_or("(chưa phân loại)"),
+                                row.business_party.as_deref().unwrap_or(""),
+                                match (&row.invoice_number, row.reported_at.is_some()) {
+                                    (Some(invoice), true) => format!("HĐ {invoice} · đã gửi KT"),
+                                    (Some(invoice), false) => format!("HĐ {invoice}"),
+                                    (None, true) => "đã gửi KT".to_string(),
+                                    (None, false) => String::new(),
+                                }
+                            );
+                        }
+                        println!(
+                            "Tổng hoàn ứng: {}",
+                            format_minor(report.reimbursable_minor, &report.currency)
+                        );
+                    }
+                    if let Some(path) = csv {
+                        fs::write(&path, business_report_csv(&report))
+                            .with_context(|| format!("không ghi được {}", path.display()))?;
+                        println!("Đã ghi CSV cho kế toán: {}", path.display());
                     }
                 }
                 ReportCmd::Drift => {
@@ -1220,6 +1431,51 @@ fn month_range(from: Option<String>, to: Option<String>) -> (String, String) {
     let today = now_local_date_string();
     let default_from = format!("{}-01", &today[..7]);
     (from.unwrap_or(default_from), to.unwrap_or(today))
+}
+
+fn current_year() -> i32 {
+    now_local_date_string()[..4].parse().unwrap_or(2026)
+}
+
+/// `(YYYY-MM, first day, last day)` for a month argument; defaults to this month.
+fn month_bounds(month: Option<String>) -> Result<(String, String, String)> {
+    let label = month.unwrap_or_else(|| now_local_date_string()[..7].to_string());
+    let mut parts = label.split('-');
+    let year: i32 = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| anyhow!("tháng phải có dạng YYYY-MM: {label}"))?;
+    let month: u8 = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .filter(|month| (1..=12).contains(month))
+        .ok_or_else(|| anyhow!("tháng phải có dạng YYYY-MM: {label}"))?;
+    if parts.next().is_some() || !(1900..=2200).contains(&year) {
+        bail!("tháng phải có dạng YYYY-MM: {label}");
+    }
+    Ok((
+        label.clone(),
+        format!("{label}-01"),
+        format!("{label}-{:02}", days_in_month(year, month)),
+    ))
+}
+
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 30,
+    }
+}
+
+fn display_date(iso: &str) -> String {
+    if iso.len() >= 10 {
+        format!("{}/{}/{}", &iso[8..10], &iso[5..7], &iso[..4])
+    } else {
+        iso.to_string()
+    }
 }
 
 fn apply_default_rules_with_range(

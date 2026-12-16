@@ -14,12 +14,15 @@ use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
 
-use xu_analytics::{account_balances, cashflow, net_worth, pending_summary, top_categories};
+use xu_analytics::{
+    account_balances, business_report, business_report_csv, cashflow, monthly_scope_series,
+    net_worth, pending_summary, scope_split, top_categories,
+};
 use xu_categorize::{RuleInput, build_default_rules, matching_rule};
 use xu_domain::account::AccountType;
 use xu_domain::money::Currency;
 use xu_domain::timeutil::now_local_date_string;
-use xu_domain::transaction::Status;
+use xu_domain::transaction::{ExpenseScope, Status};
 use xu_ingest::amount::parse_amount_minor;
 use xu_ingest::service::Ingestor;
 use xu_ingest::statement::{StatementProfile, read_statement_file};
@@ -172,6 +175,12 @@ struct TxnDto {
     note: Option<String>,
     status: String,
     category: Option<String>,
+    scope: Option<String>,
+    business_party: Option<String>,
+    invoice_number: Option<String>,
+    vat_minor: Option<i64>,
+    reimbursable: bool,
+    reported_at: Option<String>,
     flag: Option<String>,
 }
 
@@ -182,6 +191,7 @@ struct CategoryDto {
     name: String,
     kind: String,
     parent_id: Option<String>,
+    scope: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -229,9 +239,75 @@ struct SummaryDto {
     totals: Vec<TotalsDto>,
     cashflow: CashflowDto,
     top: Vec<TopCategoryDto>,
+    split: ScopeSplitDto,
     pending_count: i64,
     from: String,
     to: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopeSplitDto {
+    currency: String,
+    personal_income_minor: i64,
+    personal_expense_minor: i64,
+    business_income_minor: i64,
+    business_expense_minor: i64,
+    unclassified_expense_minor: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MonthlyScopePointDto {
+    month: String,
+    personal_expense_minor: i64,
+    business_expense_minor: i64,
+    unclassified_expense_minor: i64,
+    income_minor: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct YearComparisonDto {
+    year: i32,
+    currency: String,
+    current: Vec<MonthlyScopePointDto>,
+    previous: Vec<MonthlyScopePointDto>,
+    current_personal_minor: i64,
+    previous_personal_minor: i64,
+    current_business_minor: i64,
+    previous_business_minor: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BusinessRowDto {
+    id: String,
+    occurred_date: String,
+    note: Option<String>,
+    category_name: Option<String>,
+    account_name: String,
+    business_party: Option<String>,
+    invoice_number: Option<String>,
+    vat_minor: i64,
+    amount_minor: i64,
+    reimbursable: bool,
+    reported_at: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BusinessReportDto {
+    month: String,
+    currency: String,
+    from: String,
+    to: String,
+    rows: Vec<BusinessRowDto>,
+    row_count: i64,
+    total_minor: i64,
+    vat_minor: i64,
+    reimbursable_minor: i64,
+    reported_count: i64,
 }
 
 #[derive(Serialize)]
@@ -336,6 +412,12 @@ fn txn_dtos(
             note: txn.note.clone(),
             status: txn.status.as_str().to_string(),
             category: txn.category_id.and_then(|id| categories.get(&id).cloned()),
+            scope: txn.scope.map(|scope| scope.as_str().to_string()),
+            business_party: txn.business_party.clone(),
+            invoice_number: txn.invoice_number.clone(),
+            vat_minor: txn.vat_minor,
+            reimbursable: txn.reimbursable,
+            reported_at: txn.reported_at.clone(),
             flag: match (txn.merged_into_id, txn.suspected_duplicate_of) {
                 (Some(_), _) => Some("đã gộp".to_string()),
                 (_, Some(_)) => Some("nghi trùng".to_string()),
@@ -347,6 +429,53 @@ fn txn_dtos(
 
 fn parse_uuid(raw: &str) -> Result<Uuid> {
     Uuid::parse_str(raw).with_context(|| format!("id không hợp lệ: {raw:?}"))
+}
+
+/// Accepts `personal`, `business`, `shared`/empty (= shared). Categories use
+/// `shared` to mean "dùng cho cả hai"; transactions use `None` for unclassified.
+fn parse_scope(raw: &str) -> Result<Option<ExpenseScope>> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "shared" | "none" | "unclassified" => Ok(None),
+        "personal" => Ok(Some(ExpenseScope::Personal)),
+        "business" => Ok(Some(ExpenseScope::Business)),
+        other => bail!("phân loại không hợp lệ: {other}"),
+    }
+}
+
+/// `(YYYY-MM, first day, last day)`; defaults to the current month.
+fn month_bounds(month: Option<&str>) -> Result<(String, String, String)> {
+    let label = match month.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(label) => label.to_string(),
+        None => now_local_date_string()[..7].to_string(),
+    };
+    let mut parts = label.split('-');
+    let year: i32 = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| anyhow!("tháng phải có dạng YYYY-MM: {label}"))?;
+    let month: u8 = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .filter(|month| (1..=12).contains(month))
+        .ok_or_else(|| anyhow!("tháng phải có dạng YYYY-MM: {label}"))?;
+    if parts.next().is_some() || !(1900..=2200).contains(&year) {
+        bail!("tháng phải có dạng YYYY-MM: {label}");
+    }
+    Ok((
+        label.clone(),
+        format!("{label}-01"),
+        format!("{label}-{:02}", days_in_month(year, month)),
+    ))
+}
+
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 30,
+    }
 }
 
 fn account_currency(db: &Db, account_id: Uuid) -> Result<Currency> {
@@ -439,6 +568,7 @@ fn list_categories(state: State<'_, AppState>) -> std::result::Result<Vec<Catego
                 name: category.name,
                 kind: category.kind,
                 parent_id: category.parent_id.map(|id| id.to_string()),
+                scope: category.scope,
             })
             .collect())
     })
@@ -489,6 +619,7 @@ fn add_account(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn add_transaction(
     state: State<'_, AppState>,
     account_id: String,
@@ -496,6 +627,11 @@ fn add_transaction(
     date: String,
     note: Option<String>,
     category_id: Option<String>,
+    scope: Option<String>,
+    business_party: Option<String>,
+    invoice_number: Option<String>,
+    vat: Option<String>,
+    reimbursable: bool,
     confirm: bool,
 ) -> std::result::Result<TxnDto, String> {
     with_db(&state, |db, ledger, _| {
@@ -528,6 +664,23 @@ fn add_transaction(
         if let Some(category_id) = category_id.filter(|value| !value.is_empty()) {
             let category_id = parse_uuid(&category_id)?;
             new = new.category(category_id);
+        }
+        if let Some(scope) = scope.as_deref().map(parse_scope).transpose()?.flatten() {
+            new = new.scope(scope);
+        }
+        if let Some(party) = business_party.filter(|value| !value.trim().is_empty()) {
+            new = new.business_party(party.trim().to_string());
+        }
+        if let Some(invoice) = invoice_number.filter(|value| !value.trim().is_empty()) {
+            new = new.invoice_number(invoice.trim().to_string());
+        }
+        if let Some(vat) = vat.filter(|value| !value.trim().is_empty()) {
+            let vat_minor = parse_amount_minor(vat.trim(), &currency)
+                .ok_or_else(|| anyhow!("không đọc được VAT: {vat}"))?;
+            new = new.vat_minor(vat_minor.abs());
+        }
+        if reimbursable {
+            new = new.reimbursable(true);
         }
         let txn = db.create_transaction(ledger.id, new)?;
         Ok(txn_dtos(db, ledger.id, &[txn])?.remove(0))
@@ -611,6 +764,149 @@ fn set_transaction_category(
 }
 
 #[tauri::command]
+fn set_transaction_scope(
+    state: State<'_, AppState>,
+    id: String,
+    scope: String,
+) -> std::result::Result<(), String> {
+    with_db(&state, |db, _, _| {
+        db.set_transaction_scope(parse_uuid(&id)?, parse_scope(&scope)?)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn scope_overview(
+    state: State<'_, AppState>,
+    year: i32,
+) -> std::result::Result<YearComparisonDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let current = monthly_scope_series(
+            db.conn(),
+            ledger.id,
+            &format!("{year}-01-01"),
+            &format!("{year}-12-31"),
+        )?;
+        let previous = monthly_scope_series(
+            db.conn(),
+            ledger.id,
+            &format!("{}-01-01", year - 1),
+            &format!("{}-12-31", year - 1),
+        )?;
+        let sum = |points: &[xu_analytics::MonthlyScopePoint], business: bool| -> i64 {
+            points
+                .iter()
+                .map(|point| {
+                    if business {
+                        point.business_expense_minor
+                    } else {
+                        point.personal_expense_minor
+                    }
+                })
+                .sum()
+        };
+        let map = |points: &[xu_analytics::MonthlyScopePoint]| {
+            points
+                .iter()
+                .map(|point| MonthlyScopePointDto {
+                    month: point.month.clone(),
+                    personal_expense_minor: point.personal_expense_minor,
+                    business_expense_minor: point.business_expense_minor,
+                    unclassified_expense_minor: point.unclassified_expense_minor,
+                    income_minor: point.income_minor,
+                })
+                .collect::<Vec<_>>()
+        };
+        let currency = current
+            .first()
+            .or_else(|| previous.first())
+            .map(|_| {
+                scope_split(
+                    db.conn(),
+                    ledger.id,
+                    &format!("{year}-01-01"),
+                    &format!("{year}-12-31"),
+                )
+                .map(|split| split.currency)
+            })
+            .transpose()?
+            .unwrap_or_else(|| "VND".to_string());
+        Ok(YearComparisonDto {
+            year,
+            currency,
+            current: map(&current),
+            previous: map(&previous),
+            current_personal_minor: sum(&current, false),
+            previous_personal_minor: sum(&previous, false),
+            current_business_minor: sum(&current, true),
+            previous_business_minor: sum(&previous, true),
+        })
+    })
+}
+
+fn business_report_dto(db: &Db, ledger_id: Uuid, month: Option<&str>) -> Result<BusinessReportDto> {
+    let (label, from, to) = month_bounds(month)?;
+    let report = business_report(db.conn(), ledger_id, &from, &to)?;
+    Ok(BusinessReportDto {
+        month: label,
+        currency: report.currency,
+        from: report.from,
+        to: report.to,
+        rows: report
+            .rows
+            .into_iter()
+            .map(|row| BusinessRowDto {
+                id: row.id.to_string(),
+                occurred_date: row.occurred_date,
+                note: row.note,
+                category_name: row.category_name,
+                account_name: row.account_name,
+                business_party: row.business_party,
+                invoice_number: row.invoice_number,
+                vat_minor: row.vat_minor,
+                amount_minor: row.amount_minor,
+                reimbursable: row.reimbursable,
+                reported_at: row.reported_at,
+            })
+            .collect(),
+        row_count: report.row_count,
+        total_minor: report.total_minor,
+        vat_minor: report.vat_minor,
+        reimbursable_minor: report.reimbursable_minor,
+        reported_count: report.reported_count,
+    })
+}
+
+#[tauri::command]
+fn business_report_for(
+    state: State<'_, AppState>,
+    month: Option<String>,
+) -> std::result::Result<BusinessReportDto, String> {
+    with_db(&state, |db, ledger, _| {
+        business_report_dto(db, ledger.id, month.as_deref())
+    })
+}
+
+#[tauri::command]
+fn export_business_report(
+    state: State<'_, AppState>,
+    month: Option<String>,
+    file: String,
+    mark_reported: bool,
+) -> std::result::Result<BusinessReportDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let (label, from, to) = month_bounds(month.as_deref())?;
+        let report = business_report(db.conn(), ledger.id, &from, &to)?;
+        fs::write(Path::new(&file), business_report_csv(&report))
+            .with_context(|| format!("không ghi được CSV: {file}"))?;
+        if mark_reported {
+            db.mark_business_reported(ledger.id, &from, &to)?;
+        }
+        business_report_dto(db, ledger.id, Some(&label))
+    })
+}
+
+#[tauri::command]
 fn summary(
     state: State<'_, AppState>,
     from: String,
@@ -634,6 +930,7 @@ fn summary(
                 transaction_count: row.transaction_count,
             })
             .collect();
+        let split = scope_split(db.conn(), ledger.id, &from, &to)?;
         Ok(SummaryDto {
             accounts,
             totals,
@@ -645,6 +942,14 @@ fn summary(
                 transaction_count: flow.transaction_count,
             },
             top,
+            split: ScopeSplitDto {
+                currency: split.currency,
+                personal_income_minor: split.personal_income_minor,
+                personal_expense_minor: split.personal_expense_minor,
+                business_income_minor: split.business_income_minor,
+                business_expense_minor: split.business_expense_minor,
+                unclassified_expense_minor: split.unclassified_expense_minor,
+            },
             pending_count: pending_summary(db.conn(), ledger.id)?,
             from,
             to,
@@ -770,6 +1075,10 @@ pub fn run() {
             confirm_transactions,
             delete_transaction,
             set_transaction_category,
+            set_transaction_scope,
+            scope_overview,
+            business_report_for,
+            export_business_report,
             summary,
             import_preview,
             import_statement,

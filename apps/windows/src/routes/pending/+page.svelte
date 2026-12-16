@@ -6,9 +6,10 @@
     isTauri,
     listCategories,
     listPending,
-    setTransactionCategory
+    setTransactionCategory,
+    setTransactionScope
   } from '$lib/backend';
-  import { formatSigned } from '$lib/format';
+  import { formatDate, formatSigned } from '$lib/format';
   import { app, message } from '$lib/state.svelte';
   import type { CategoryDto, TxnDto } from '$lib/types';
 
@@ -90,6 +91,29 @@
     }
   }
 
+  async function assignScope(id: string, scope: 'personal' | 'business' | '') {
+    if (!isTauri) {
+      error = 'Chế độ xem trước: thao tác ghi cần app Tauri.';
+      return;
+    }
+    busy = true;
+    try {
+      await setTransactionScope(id, scope);
+      notice =
+        scope === 'business'
+          ? 'Đã chuyển sang chi phí doanh nghiệp.'
+          : scope === 'personal'
+            ? 'Đã chuyển sang chi tiêu cá nhân.'
+            : 'Đã bỏ phân loại.';
+      await load();
+      await app.refreshStatus();
+    } catch (err) {
+      error = message(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   onMount(load);
 </script>
 
@@ -133,6 +157,7 @@
           <th>Nội dung</th>
           <th>Tài khoản</th>
           <th class="num">Số tiền</th>
+          <th>Loại</th>
           <th>Danh mục</th>
           <th></th>
         </tr>
@@ -141,14 +166,33 @@
         {#each pending as txn (txn.id)}
           <tr>
             <td><input type="checkbox" value={txn.id} bind:group={selected} /></td>
-            <td class="muted">{txn.occurredDate}</td>
+            <td class="muted nowrap">{formatDate(txn.occurredDate)}</td>
             <td>
               {txn.note || '(không ghi chú)'}
               {#if txn.flag}<span class="badge flag" style="margin-left:6px">{txn.flag}</span>{/if}
+              {#if txn.scope === 'business' && (txn.businessParty || txn.invoiceNumber)}
+                <div class="muted" style="font-size:11.5px">
+                  {txn.businessParty ?? ''}{txn.businessParty && txn.invoiceNumber ? ' · ' : ''}{txn.invoiceNumber
+                    ? `HĐ ${txn.invoiceNumber}`
+                    : ''}
+                </div>
+              {/if}
             </td>
             <td class="muted">{txn.accountName}</td>
             <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>
               {formatSigned(txn.amountMinor, txn.currency)}
+            </td>
+            <td>
+              <select
+                value={txn.scope ?? ''}
+                onchange={(event) =>
+                  assignScope(txn.id, event.currentTarget.value as '' | 'personal' | 'business')}
+                disabled={busy}
+              >
+                <option value="">Chưa loại</option>
+                <option value="personal">Cá nhân</option>
+                <option value="business">Doanh nghiệp</option>
+              </select>
             </td>
             <td>
               <select

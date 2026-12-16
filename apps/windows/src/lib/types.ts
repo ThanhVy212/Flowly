@@ -18,6 +18,12 @@ export interface TxnDto {
   note: string | null;
   status: string;
   category: string | null;
+  scope: 'personal' | 'business' | null;
+  businessParty: string | null;
+  invoiceNumber: string | null;
+  vatMinor: number | null;
+  reimbursable: boolean;
+  reportedAt: string | null;
   flag: string | null;
 }
 
@@ -26,6 +32,7 @@ export interface CategoryDto {
   name: string;
   kind: string;
   parentId: string | null;
+  scope: 'personal' | 'business' | null;
 }
 
 export interface StatusDto {
@@ -58,11 +65,67 @@ export interface TopCategoryDto {
   transactionCount: number;
 }
 
+export interface ScopeSplitDto {
+  currency: string;
+  personalIncomeMinor: number;
+  personalExpenseMinor: number;
+  businessIncomeMinor: number;
+  businessExpenseMinor: number;
+  unclassifiedExpenseMinor: number;
+}
+
+export interface MonthlyScopePointDto {
+  month: string;
+  personalExpenseMinor: number;
+  businessExpenseMinor: number;
+  unclassifiedExpenseMinor: number;
+  incomeMinor: number;
+}
+
+export interface YearComparisonDto {
+  year: number;
+  currency: string;
+  current: MonthlyScopePointDto[];
+  previous: MonthlyScopePointDto[];
+  currentPersonalMinor: number;
+  previousPersonalMinor: number;
+  currentBusinessMinor: number;
+  previousBusinessMinor: number;
+}
+
+export interface BusinessRowDto {
+  id: string;
+  occurredDate: string;
+  note: string | null;
+  categoryName: string | null;
+  accountName: string;
+  businessParty: string | null;
+  invoiceNumber: string | null;
+  vatMinor: number;
+  amountMinor: number;
+  reimbursable: boolean;
+  reportedAt: string | null;
+}
+
+export interface BusinessReportDto {
+  month: string;
+  currency: string;
+  from: string;
+  to: string;
+  rows: BusinessRowDto[];
+  rowCount: number;
+  totalMinor: number;
+  vatMinor: number;
+  reimbursableMinor: number;
+  reportedCount: number;
+}
+
 export interface SummaryDto {
   accounts: AccountDto[];
   totals: TotalsDto[];
   cashflow: CashflowDto;
   top: TopCategoryDto[];
+  split: ScopeSplitDto;
   pendingCount: number;
   from: string;
   to: string;

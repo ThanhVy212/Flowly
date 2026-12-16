@@ -5,12 +5,14 @@ import * as demo from './mock';
 import type {
   AccountDto,
   BackupInfoDto,
+  BusinessReportDto,
   CategoryDto,
   ImportPreviewDto,
   ImportReportDto,
   StatusDto,
   SummaryDto,
-  TxnDto
+  TxnDto,
+  YearComparisonDto
 } from './types';
 
 export const isTauri =
@@ -86,6 +88,11 @@ export async function addTransaction(input: {
   date: string;
   note?: string;
   categoryId?: string;
+  scope?: 'personal' | 'business' | '';
+  businessParty?: string;
+  invoiceNumber?: string;
+  vat?: string;
+  reimbursable?: boolean;
   confirm: boolean;
 }): Promise<TxnDto> {
   return call<TxnDto>('add_transaction', input);
@@ -104,6 +111,31 @@ export async function setTransactionCategory(
   categoryId: string
 ): Promise<void> {
   return call<void>('set_transaction_category', { id, categoryId });
+}
+
+export async function setTransactionScope(
+  id: string,
+  scope: 'personal' | 'business' | ''
+): Promise<void> {
+  return call<void>('set_transaction_scope', { id, scope });
+}
+
+export async function getScopeOverview(year: number): Promise<YearComparisonDto> {
+  if (!isTauri) return demo.demoScopeOverview(year);
+  return call<YearComparisonDto>('scope_overview', { year });
+}
+
+export async function getBusinessReport(month: string): Promise<BusinessReportDto> {
+  if (!isTauri) return demo.demoBusinessReport(month);
+  return call<BusinessReportDto>('business_report_for', { month });
+}
+
+export async function exportBusinessReport(input: {
+  month: string;
+  file: string;
+  markReported: boolean;
+}): Promise<BusinessReportDto> {
+  return call<BusinessReportDto>('export_business_report', input);
 }
 
 export async function importPreview(input: {

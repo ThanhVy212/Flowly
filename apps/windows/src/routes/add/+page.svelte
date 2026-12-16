@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { addTransaction, isTauri, listAccounts, listCategories } from '$lib/backend';
+  import DateField from '$lib/DateField.svelte';
   import { formatMoney, todayIso } from '$lib/format';
   import { message } from '$lib/state.svelte';
   import type { AccountDto, CategoryDto } from '$lib/types';
+
+  type ScopeValue = '' | 'personal' | 'business';
 
   let accounts = $state<AccountDto[]>([]);
   let categories = $state<CategoryDto[]>([]);
@@ -17,7 +20,37 @@
   let date = $state(todayIso());
   let note = $state('');
   let categoryId = $state('');
+  let scope = $state<ScopeValue>('');
+  let businessParty = $state('');
+  let invoiceNumber = $state('');
+  let vat = $state('');
+  let reimbursable = $state(false);
   let status = $state<'pending' | 'confirmed'>('pending');
+
+  let visibleCategories = $derived(
+    categories.filter((category) => {
+      if (scope === 'business') {
+        return category.scope === null || category.scope === 'business';
+      }
+      if (scope === 'personal') {
+        return category.scope === null || category.scope === 'personal';
+      }
+      return category.scope === null;
+    })
+  );
+
+  function pickScope(next: ScopeValue) {
+    scope = next;
+    if (categoryId && !visibleCategories.some((category) => category.id === categoryId)) {
+      categoryId = '';
+    }
+    if (next !== 'business') {
+      businessParty = '';
+      invoiceNumber = '';
+      vat = '';
+      reimbursable = false;
+    }
+  }
 
   async function load() {
     loading = true;
@@ -55,14 +88,25 @@
         date,
         note: note.trim() || undefined,
         categoryId: categoryId || undefined,
+        scope,
+        businessParty: scope === 'business' ? businessParty.trim() || undefined : undefined,
+        invoiceNumber: scope === 'business' ? invoiceNumber.trim() || undefined : undefined,
+        vat: scope === 'business' ? vat.trim() || undefined : undefined,
+        reimbursable: scope === 'business' ? reimbursable : undefined,
         confirm: status === 'confirmed'
       });
-      notice = `Đã lưu ${formatMoney(txn.amountMinor, txn.currency)} — ${
-        txn.status === 'pending' ? 'chờ duyệt' : 'đã duyệt'
-      }.`;
+      const tags = [
+        txn.status === 'pending' ? 'chờ duyệt' : 'đã duyệt',
+        txn.scope === 'business' ? 'chi phí doanh nghiệp' : txn.scope === 'personal' ? 'cá nhân' : null
+      ].filter(Boolean);
+      notice = `Đã lưu ${formatMoney(txn.amountMinor, txn.currency)} — ${tags.join(', ')}.`;
       amount = '';
       note = '';
       categoryId = '';
+      businessParty = '';
+      invoiceNumber = '';
+      vat = '';
+      reimbursable = false;
     } catch (err) {
       error = message(err);
     } finally {
@@ -104,24 +148,71 @@
             inputmode="decimal"
             placeholder="-45.000"
             autocomplete="off"
+            aria-label="Số tiền"
           />
         </div>
         <div class="field">
           <label for="date">Ngày</label>
-          <input id="date" type="date" bind:value={date} />
+          <DateField id="date" bind:value={date} />
         </div>
         <div class="field">
           <label for="category">Danh mục (tuỳ chọn)</label>
           <select id="category" bind:value={categoryId}>
             <option value="">— Chưa phân loại —</option>
-            {#each categories as category (category.id)}
+            {#each visibleCategories as category (category.id)}
               <option value={category.id}>{category.name}</option>
             {/each}
           </select>
         </div>
         <div class="field" style="grid-column:1 / -1">
+          <span class="field-label" id="scope-label">Loại chi tiêu</span>
+          <div class="scope-picker" role="group" aria-labelledby="scope-label">
+            <button type="button" class:active={scope === ''} onclick={() => pickScope('')}>
+              Chưa phân loại
+            </button>
+            <button
+              type="button"
+              class:active={scope === 'personal'}
+              onclick={() => pickScope('personal')}
+            >
+              Cá nhân
+            </button>
+            <button
+              type="button"
+              class:active={scope === 'business'}
+              onclick={() => pickScope('business')}
+            >
+              Doanh nghiệp
+            </button>
+          </div>
+        </div>
+        {#if scope === 'business'}
+          <div class="field">
+            <label for="party">Nhà cung cấp / nhân viên</label>
+            <input
+              id="party"
+              bind:value={businessParty}
+              placeholder="Công ty TNHH ABC / Nguyễn Văn Hùng"
+              autocomplete="off"
+              aria-label="Nhà cung cấp hoặc nhân viên"
+            />
+          </div>
+          <div class="field">
+            <label for="invoice">Số hóa đơn (tuỳ chọn)</label>
+            <input id="invoice" bind:value={invoiceNumber} placeholder="HD-001" autocomplete="off" aria-label="Số hóa đơn" />
+          </div>
+          <div class="field">
+            <label for="vat">VAT đã gồm trong số tiền</label>
+            <input id="vat" bind:value={vat} inputmode="decimal" placeholder="181.818" aria-label="VAT" />
+          </div>
+          <div class="field checkbox">
+            <input id="reimbursable" type="checkbox" bind:checked={reimbursable} />
+            <label for="reimbursable">Cần hoàn ứng / xuất toán</label>
+          </div>
+        {/if}
+        <div class="field" style="grid-column:1 / -1">
           <label for="note">Nội dung</label>
-          <input id="note" bind:value={note} placeholder="GRAB* RIDE" autocomplete="off" />
+          <input id="note" bind:value={note} placeholder="GRAB* RIDE" autocomplete="off" aria-label="Nội dung" />
         </div>
         <div class="field">
           <label for="status">Trạng thái</label>

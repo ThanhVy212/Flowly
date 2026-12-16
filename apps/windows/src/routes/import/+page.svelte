@@ -9,7 +9,7 @@
     pickFile,
     pickSavePath
   } from '$lib/backend';
-  import { formatMoney, todayIso } from '$lib/format';
+  import { formatDate, formatMoney, todayIso } from '$lib/format';
   import { app, message } from '$lib/state.svelte';
   import type { AccountDto, ImportPreviewDto, ImportReportDto } from '$lib/types';
 
@@ -245,7 +245,7 @@
           {#each preview.rows.slice(0, 10) as row (row.line)}
             <tr>
               <td class="muted">{row.line}</td>
-              <td>{row.occurredDate}</td>
+              <td>{formatDate(row.occurredDate)}</td>
               <td>{row.description}</td>
               <td class="num" class:neg={row.amountMinor < 0} class:pos={row.amountMinor > 0}>
                 {formatMoney(row.amountMinor, currentCurrency)}

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Xu",
+  "productName": "Flowly",
   "version": "0.1.0",
   "identifier": "app.xu.expense",
   "build": {
@@ -13,12 +13,14 @@
     "windows": [
       {
         "label": "main",
-        "title": "Xu — Quản lý chi tiêu",
+        "title": "Flowly — Quản lý chi tiêu",
         "width": 1180,
         "height": 800,
         "minWidth": 900,
         "minHeight": 640,
-        "center": true
+        "center": true,
+        "decorations": false,
+        "shadow": true
       }
     ],
     "security": {

@@ -46,6 +46,13 @@ export function statusLabel(status: string): string {
   return status === 'pending' ? 'Chờ duyệt' : 'Đã duyệt';
 }
 
+/// `2026-12-15` -> `15/12/2026` (Vietnamese convention, matches DateField).
+export function formatDate(iso: string): string {
+  return iso.length >= 10
+    ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`
+    : iso;
+}
+
 export function todayIso(): string {
   const now = new Date();
   const offset = now.getTimezoneOffset() * 60_000;

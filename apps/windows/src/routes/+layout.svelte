@@ -26,6 +26,11 @@
       icon: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.6V12l3 1.8"/>'
     },
     {
+      href: '/report',
+      label: 'Báo cáo',
+      icon: '<path d="M4 20h16"/><rect x="6" y="11" width="3" height="6" rx="1"/><rect x="10.5" y="7" width="3" height="10" rx="1"/><rect x="15" y="4" width="3" height="13" rx="1"/>'
+    },
+    {
       href: '/import',
       label: 'Nhập sao kê',
       icon: '<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4"/><path d="M12 11v6"/><path d="M9.5 14.5 12 17l2.5-2.5"/>'
@@ -47,6 +52,20 @@
   };
 
   let themePref = $state<ThemePref>(storedTheme());
+
+  const appWindow = isTauri ? getCurrentWindow() : null;
+
+  function minimizeWindow() {
+    appWindow?.minimize().catch(() => {});
+  }
+
+  function toggleMaximize() {
+    appWindow?.toggleMaximize().catch(() => {});
+  }
+
+  function closeWindow() {
+    appWindow?.close().catch(() => {});
+  }
 
   function applyTheme(pref: ThemePref) {
     const dark =
@@ -81,10 +100,31 @@
 </script>
 
 <div class="shell">
+  <header
+    class="titlebar"
+    role="toolbar"
+    aria-label="Thanh tiêu đề cửa sổ"
+    tabindex="-1"
+    data-tauri-drag-region
+    ondblclick={toggleMaximize}
+  >
+    <div class="traffic">
+      <button class="tl close" aria-label="Đóng" title="Đóng" onclick={closeWindow}></button>
+      <button class="tl min" aria-label="Thu nhỏ" title="Thu nhỏ" onclick={minimizeWindow}></button>
+      <button
+        class="tl max"
+        aria-label="Phóng to / thu nhỏ"
+        title="Phóng to / thu nhỏ"
+        onclick={toggleMaximize}
+      ></button>
+    </div>
+    <span class="titlebar-title">Flowly — Quản lý chi tiêu</span>
+  </header>
+
   <aside class="sidebar">
     <div class="brand">
-      <span class="brand-mark">X</span>
-      <span>Xu</span>
+      <img class="brand-mark" src="/flowly.svg" alt="" width="30" height="30" />
+      <span>Flowly</span>
     </div>
     {#each links as link (link.href)}
       <a
@@ -141,7 +181,7 @@
 
   <main class="main">
     <div class="topbar">
-      <h1>{links.find((link) => link.href === page.url.pathname)?.label ?? 'Xu'}</h1>
+      <h1>{links.find((link) => link.href === page.url.pathname)?.label ?? 'Flowly'}</h1>
       <div class="chips">
         {#if app.preview}
           <span class="chip"><i class="dot"></i>Xem trước</span>

@@ -1,0 +1,408 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import {
+    exportBusinessReport,
+    getBusinessReport,
+    getScopeOverview,
+    isTauri,
+    pickSavePath
+  } from '$lib/backend';
+  import { formatMoney, todayIso } from '$lib/format';
+  import { message } from '$lib/state.svelte';
+  import type { BusinessReportDto, MonthlyScopePointDto, YearComparisonDto } from '$lib/types';
+
+  interface MonthRow {
+    month: string;
+    currentPersonal: number;
+    previousPersonal: number;
+    delta: number;
+    currentBusiness: number;
+    income: number;
+    unclassified: number;
+  }
+
+  const currentYear = Number(todayIso().slice(0, 4));
+  const monthNames = [
+    '01',
+    '02',
+    '03',
+    '04',
+    '05',
+    '06',
+    '07',
+    '08',
+    '09',
+    '10',
+    '11',
+    '12'
+  ];
+
+  let year = $state(currentYear);
+  let overview = $state<YearComparisonDto | null>(null);
+  let rows = $state<MonthRow[]>([]);
+  let loadingYear = $state(true);
+  let yearError = $state<string | null>(null);
+
+  let businessMonth = $state(todayIso().slice(0, 7));
+  let business = $state<BusinessReportDto | null>(null);
+  let loadingBusiness = $state(true);
+  let businessError = $state<string | null>(null);
+  let busy = $state(false);
+  let notice = $state<string | null>(null);
+  let markReported = $state(true);
+
+  const yearChoices = $derived(
+    Array.from({ length: 6 }, (_, index) => currentYear - index)
+  );
+
+  const monthChoices = $derived.by(() => {
+    const list: { value: string; label: string }[] = [];
+    const [todayYear, todayMonth] = todayIso().slice(0, 7).split('-').map(Number);
+    for (let offset = 0; offset < 24; offset += 1) {
+      const date = new Date(Date.UTC(todayYear, todayMonth - 1 - offset, 1));
+      const value = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+      list.push({ value, label: `Tháng ${value.slice(5)}/${value.slice(0, 4)}` });
+    }
+    return list;
+  });
+
+  function toRows(current: MonthlyScopePointDto[], previous: MonthlyScopePointDto[]): MonthRow[] {
+    const currentByMonth = new Map(current.map((point) => [point.month.slice(5), point]));
+    const previousByMonth = new Map(previous.map((point) => [point.month.slice(5), point]));
+    const months = [...new Set([...currentByMonth.keys(), ...previousByMonth.keys()])].sort();
+    return months.map((month) => {
+      const point = currentByMonth.get(month);
+      const before = previousByMonth.get(month)?.personalExpenseMinor ?? 0;
+      const currentPersonal = point?.personalExpenseMinor ?? 0;
+      return {
+        month,
+        currentPersonal,
+        previousPersonal: before,
+        delta: currentPersonal - before,
+        currentBusiness: point?.businessExpenseMinor ?? 0,
+        income: point?.incomeMinor ?? 0,
+        unclassified: point?.unclassifiedExpenseMinor ?? 0
+      };
+    });
+  }
+
+  async function loadYear() {
+    loadingYear = true;
+    yearError = null;
+    try {
+      overview = await getScopeOverview(year);
+      rows = toRows(overview.current, overview.previous);
+    } catch (err) {
+      yearError = message(err);
+    } finally {
+      loadingYear = false;
+    }
+  }
+
+  async function loadBusiness() {
+    loadingBusiness = true;
+    businessError = null;
+    try {
+      business = await getBusinessReport(businessMonth);
+    } catch (err) {
+      businessError = message(err);
+    } finally {
+      loadingBusiness = false;
+    }
+  }
+
+  async function exportCsv() {
+    if (!isTauri) {
+      businessError = 'Chế độ xem trước: xuất file cần app Tauri.';
+      return;
+    }
+    busy = true;
+    businessError = null;
+    notice = null;
+    try {
+      const file = await pickSavePath(`chi-phi-doanh-nghiep-${businessMonth}.csv`, [
+        { name: 'CSV cho kế toán', extensions: ['csv'] }
+      ]);
+      if (!file) return;
+      business = await exportBusinessReport({
+        month: businessMonth,
+        file,
+        markReported
+      });
+      notice = markReported
+        ? `Đã xuất CSV và đánh dấu ${business.reportedCount} giao dịch là đã gửi kế toán.`
+        : 'Đã xuất CSV cho kế toán.';
+    } catch (err) {
+      businessError = message(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function pickYear(next: string) {
+    year = Number(next);
+    loadYear();
+  }
+
+  function pickMonth(next: string) {
+    businessMonth = next;
+    loadBusiness();
+  }
+
+  const currency = $derived(overview?.currency ?? 'VND');
+
+  const totals = $derived.by(() => {
+    const sum = (pick: (row: MonthRow) => number) =>
+      rows.reduce((total, row) => total + pick(row), 0);
+    return {
+      currentPersonal: sum((row) => row.currentPersonal),
+      previousPersonal: sum((row) => row.previousPersonal),
+      delta: sum((row) => row.delta),
+      currentBusiness: sum((row) => row.currentBusiness),
+      income: sum((row) => row.income),
+      unclassified: sum((row) => row.unclassified)
+    };
+  });
+
+  onMount(() => {
+    loadYear();
+    loadBusiness();
+  });
+</script>
+
+{#if notice}
+  <div class="banner success">{notice}</div>
+{/if}
+
+<section class="panel">
+  <div class="row-flex" style="justify-content:space-between">
+    <div>
+      <h2>Cá nhân theo năm</h2>
+      <div class="sub">
+        So sánh chi tiêu cá nhân từng tháng với cùng kỳ năm trước. Chi phí doanh nghiệp
+        tách riêng để không làm sai bức tranh chi tiêu gia đình.
+      </div>
+    </div>
+    <div class="field" style="min-width:130px">
+      <label for="report-year">Năm</label>
+      <select id="report-year" value={String(year)} onchange={(event) => pickYear(event.currentTarget.value)}>
+        {#each yearChoices as choice (choice)}
+          <option value={String(choice)}>{choice}</option>
+        {/each}
+      </select>
+    </div>
+  </div>
+
+  {#if yearError}<div class="error-text">{yearError}</div>{/if}
+
+  {#if loadingYear}
+    <div class="empty">Đang tải…</div>
+  {:else if rows.length === 0}
+    <div class="empty">Chưa có giao dịch đã duyệt trong năm {year}.</div>
+  {:else}
+    <div class="stat-row" style="margin-bottom:16px">
+      <div class="stat">
+        <div class="label">Chi cá nhân {year}</div>
+        <div class="value">{formatMoney(totals.currentPersonal, currency)}</div>
+        <div class="note">Năm {year - 1}: {totals.previousPersonal > 0 ? formatMoney(totals.previousPersonal, currency) : '—'}</div>
+      </div>
+      <div class="stat">
+        <div class="label">Chênh lệch cùng kỳ</div>
+        <div class="value" class:neg={totals.delta > 0} class:pos={totals.delta < 0}>
+          {totals.previousPersonal > 0 ? formatMoney(totals.delta, currency) : '—'}
+        </div>
+        <div class="note">
+          {#if totals.previousPersonal > 0}
+            {((totals.delta / totals.previousPersonal) * 100).toFixed(0)}% so với năm trước
+          {:else}
+            Chưa có dữ liệu năm trước
+          {/if}
+        </div>
+      </div>
+      <div class="stat">
+        <div class="label">Chi doanh nghiệp {year}</div>
+        <div class="value" style="color:#0a84ff">
+          {formatMoney(totals.currentBusiness, currency)}
+        </div>
+        <div class="note">Gửi kế toán theo từng tháng</div>
+      </div>
+      <div class="stat">
+        <div class="label">Chưa phân loại</div>
+        <div class="value">{formatMoney(totals.unclassified, currency)}</div>
+        <div class="note">
+          {#if totals.unclassified > 0}
+            <a href="/pending">Phân loại ngay →</a>
+          {:else}
+            Đã phân loại hết
+          {/if}
+        </div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Tháng</th>
+          <th class="num">Cá nhân {year}</th>
+          <th class="num">Cá nhân {year - 1}</th>
+          <th class="num">Chênh lệch</th>
+          <th class="num">Doanh nghiệp</th>
+          <th class="num">Thu nhập</th>
+          <th class="num">Chưa loại</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each rows as row (row.month)}
+          <tr>
+            <td><strong>{row.month}</strong></td>
+            <td class="num">{formatMoney(row.currentPersonal, currency)}</td>
+            <td class="num muted">{row.previousPersonal > 0 ? formatMoney(row.previousPersonal, currency) : '—'}</td>
+            <td class="num" class:neg={row.previousPersonal > 0 && row.delta > 0} class:pos={row.previousPersonal > 0 && row.delta < 0}>
+              {row.previousPersonal > 0 ? formatMoney(row.delta, currency) : '—'}
+            </td>
+            <td class="num" style="color:#0a84ff">{formatMoney(row.currentBusiness, currency)}</td>
+            <td class="num pos">{formatMoney(row.income, currency)}</td>
+            <td class="num muted">{formatMoney(row.unclassified, currency)}</td>
+          </tr>
+        {/each}
+      </tbody>
+      <tfoot>
+        <tr>
+          <td><strong>Tổng</strong></td>
+          <td class="num"><strong>{formatMoney(totals.currentPersonal, currency)}</strong></td>
+          <td class="num muted">{totals.previousPersonal > 0 ? formatMoney(totals.previousPersonal, currency) : '—'}</td>
+          <td class="num" class:neg={totals.previousPersonal > 0 && totals.delta > 0} class:pos={totals.previousPersonal > 0 && totals.delta < 0}>
+            {totals.previousPersonal > 0 ? formatMoney(totals.delta, currency) : '—'}
+          </td>
+          <td class="num" style="color:#0a84ff">
+            {formatMoney(totals.currentBusiness, currency)}
+          </td>
+          <td class="num pos">{formatMoney(totals.income, currency)}</td>
+          <td class="num muted">{formatMoney(totals.unclassified, currency)}</td>
+        </tr>
+      </tfoot>
+    </table>
+  {/if}
+</section>
+
+<section class="panel">
+  <div class="row-flex" style="justify-content:space-between">
+    <div>
+      <h2>Chi phí doanh nghiệp gửi kế toán</h2>
+      <div class="sub">
+        Chỉ gồm khoản chi đã duyệt, không tính chuyển khoản nội bộ. VAT đã bao gồm
+        trong tổng thanh toán.
+      </div>
+    </div>
+    <div class="report-toolbar" style="margin-bottom:0">
+      <div class="field" style="min-width:150px">
+        <label for="business-month">Tháng</label>
+        <select
+          id="business-month"
+          value={businessMonth}
+          onchange={(event) => pickMonth(event.currentTarget.value)}
+        >
+          {#each monthChoices as choice (choice.value)}
+            <option value={choice.value}>{choice.label}</option>
+          {/each}
+        </select>
+      </div>
+      <div class="field checkbox" style="padding-top:0">
+        <input id="mark-reported" type="checkbox" bind:checked={markReported} />
+        <label for="mark-reported">Đánh dấu đã gửi</label>
+      </div>
+      <button class="btn" onclick={exportCsv} disabled={busy || !business || business.rowCount === 0}>
+        {busy ? 'Đang xuất…' : 'Xuất CSV cho kế toán'}
+      </button>
+    </div>
+  </div>
+
+  {#if businessError}<div class="error-text">{businessError}</div>{/if}
+
+  {#if loadingBusiness}
+    <div class="empty">Đang tải…</div>
+  {:else if !business || business.rowCount === 0}
+    <div class="empty">
+      Chưa có khoản chi doanh nghiệp nào trong tháng {businessMonth}. Đánh dấu giao dịch là
+      “Doanh nghiệp” khi nhập hoặc ở trang Chờ duyệt.
+    </div>
+  {:else}
+    <div class="stat-row" style="margin-bottom:16px">
+      <div class="stat">
+        <div class="label">Tổng thanh toán</div>
+        <div class="value">{formatMoney(business.totalMinor, business.currency)}</div>
+        <div class="note">{business.rowCount} khoản chi</div>
+      </div>
+      <div class="stat">
+        <div class="label">Trong đó VAT</div>
+        <div class="value">{formatMoney(business.vatMinor, business.currency)}</div>
+        <div class="note">
+          Tiền hàng: {formatMoney(business.totalMinor - business.vatMinor, business.currency)}
+        </div>
+      </div>
+      <div class="stat">
+        <div class="label">Cần hoàn ứng</div>
+        <div class="value">{formatMoney(business.reimbursableMinor, business.currency)}</div>
+        <div class="note">Ứng lương / chi hộ nhân viên</div>
+      </div>
+      <div class="stat">
+        <div class="label">Đã gửi kế toán</div>
+        <div class="value">{business.reportedCount}/{business.rowCount}</div>
+        <div class="note">Xuất CSV sẽ đánh dấu nếu chọn</div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Ngày</th>
+          <th>Diễn giải</th>
+          <th>Nhóm chi phí</th>
+          <th>Nhà cung cấp / nhân viên</th>
+          <th>Số HĐ</th>
+          <th class="num">VAT</th>
+          <th class="num">Tổng</th>
+          <th>Hoàn ứng</th>
+          <th>Kế toán</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each business.rows as row (row.id)}
+          <tr>
+            <td class="muted nowrap">{row.occurredDate.slice(8)}/{row.occurredDate.slice(5, 7)}</td>
+            <td>{row.note || '(không ghi chú)'}</td>
+            <td class="muted">{row.categoryName ?? '—'}</td>
+            <td>{row.businessParty ?? '—'}</td>
+            <td class="muted">{row.invoiceNumber ?? '—'}</td>
+            <td class="num">{row.vatMinor > 0 ? formatMoney(row.vatMinor, business.currency) : '—'}</td>
+            <td class="num">{formatMoney(-row.amountMinor, business.currency)}</td>
+            <td>{row.reimbursable ? 'Có' : '—'}</td>
+            <td>
+              {#if row.reportedAt}
+                <span class="badge confirmed">Đã gửi</span>
+              {:else}
+                <span class="badge pending">Chưa gửi</span>
+              {/if}
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+      <tfoot>
+        <tr>
+          <td colspan="5"><strong>Tổng cộng</strong></td>
+          <td class="num"><strong>{formatMoney(business.vatMinor, business.currency)}</strong></td>
+          <td class="num">
+            <strong>{formatMoney(business.totalMinor, business.currency)}</strong>
+          </td>
+          <td colspan="2">
+            {formatMoney(business.reimbursableMinor, business.currency)}
+          </td>
+        </tr>
+      </tfoot>
+    </table>
+  {/if}
+</section>
+
+{#if !isTauri}
+  <p class="muted" style="font-size:12px">Dữ liệu trên là mẫu để xem bố cục báo cáo.</p>
+{/if}

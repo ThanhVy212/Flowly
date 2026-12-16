@@ -4,7 +4,7 @@ use time::Duration;
 use uuid::Uuid;
 use xu_domain::money::Currency;
 use xu_domain::timeutil::{format_utc, now_utc, parse_datetime};
-use xu_domain::transaction::{Channel, Source, Status, Transaction};
+use xu_domain::transaction::{Channel, ExpenseScope, Source, Status, Transaction};
 use xu_domain::transfer::validate_pair;
 
 use crate::db::Db;
@@ -20,6 +20,11 @@ pub struct NewTransaction {
     pub occurred_date: Option<String>,
     pub category_id: Option<Uuid>,
     pub note: Option<String>,
+    pub scope: Option<ExpenseScope>,
+    pub business_party: Option<String>,
+    pub invoice_number: Option<String>,
+    pub vat_minor: Option<i64>,
+    pub reimbursable: bool,
     pub status: Status,
     pub source: Source,
     pub channel: Option<Channel>,
@@ -41,6 +46,11 @@ impl NewTransaction {
             occurred_date: None,
             category_id: None,
             note: None,
+            scope: None,
+            business_party: None,
+            invoice_number: None,
+            vat_minor: None,
+            reimbursable: false,
             status: Status::Pending,
             source: Source::Manual,
             channel: None,
@@ -80,6 +90,31 @@ impl NewTransaction {
 
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    pub fn scope(mut self, scope: ExpenseScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    pub fn business_party(mut self, party: impl Into<String>) -> Self {
+        self.business_party = Some(party.into());
+        self
+    }
+
+    pub fn invoice_number(mut self, invoice_number: impl Into<String>) -> Self {
+        self.invoice_number = Some(invoice_number.into());
+        self
+    }
+
+    pub fn vat_minor(mut self, vat_minor: i64) -> Self {
+        self.vat_minor = Some(vat_minor);
+        self
+    }
+
+    pub fn reimbursable(mut self, reimbursable: bool) -> Self {
+        self.reimbursable = reimbursable;
         self
     }
 
@@ -129,12 +164,15 @@ pub struct TxnQuery {
     pub status: Option<Status>,
     pub account_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
+    pub scope: Option<ExpenseScope>,
     pub from_date: Option<String>,
     pub to_date: Option<String>,
     pub limit: u32,
 }
 
-const TXN_COLS: &str = "id, ledger_id, account_id, amount_minor, currency, occurred_at,
+const TXN_COLS: &str = "id, ledger_id, account_id, amount_minor, currency, scope,
+     business_party, invoice_number, vat_minor, reimbursable, reported_at,
+     occurred_at,
      occurred_date, category_id, merchant_id, note, status, source, sources_json, channel,
      external_ref, balance_after_minor, transfer_group_id, suspected_duplicate_of,
      merged_into_id, raw_event_id, import_batch_id, payment_instrument_id, goal_id,
@@ -151,6 +189,13 @@ impl Db {
             ));
         }
         let currency = Currency::new(new.currency.as_deref().unwrap_or(&account.currency))?;
+        if let Some(vat) = new.vat_minor {
+            if vat < 0 || vat > new.amount_minor.abs() {
+                return Err(StorageError::Other(
+                    "VAT must be between 0 and the absolute transaction amount".into(),
+                ));
+            }
+        }
 
         let occurred_at = match new.occurred_at {
             Some(value) => xu_domain::timeutil::format_utc(parse_datetime(&value)?),
@@ -176,6 +221,12 @@ impl Db {
             account_id: new.account_id,
             amount_minor: new.amount_minor,
             currency: currency.code().to_string(),
+            scope: new.scope,
+            business_party: new.business_party,
+            invoice_number: new.invoice_number,
+            vat_minor: new.vat_minor,
+            reimbursable: new.reimbursable,
+            reported_at: None,
             occurred_at,
             occurred_date,
             category_id: new.category_id,
@@ -203,19 +254,28 @@ impl Db {
         let tx = self.conn().unchecked_transaction()?;
         let insert = tx.execute(
             "INSERT INTO transactions
-               (id, ledger_id, account_id, amount_minor, currency, occurred_at, occurred_date,
+               (id, ledger_id, account_id, amount_minor, currency, scope, business_party,
+                invoice_number, vat_minor, reimbursable, reported_at, occurred_at,
+                occurred_date,
                 category_id, merchant_id, note, status, source, sources_json, channel,
                 external_ref, balance_after_minor, transfer_group_id, suspected_duplicate_of,
                 merged_into_id, raw_event_id, import_batch_id, import_fingerprint,
                 payment_instrument_id, goal_id, created_at, updated_at, device_id, deleted_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                     ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+                     ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
+                     ?28, ?29, ?30, ?31, ?32, ?33, ?34)",
             rusqlite::params![
                 txn.id.to_string(),
                 txn.ledger_id.to_string(),
                 txn.account_id.to_string(),
                 txn.amount_minor,
                 txn.currency,
+                txn.scope.map(|s| s.as_str()),
+                txn.business_party,
+                txn.invoice_number,
+                txn.vat_minor,
+                i64::from(txn.reimbursable),
+                txn.reported_at,
                 txn.occurred_at,
                 txn.occurred_date,
                 txn.category_id.map(|v| v.to_string()),
@@ -278,10 +338,11 @@ impl Db {
                AND (?2 IS NULL OR status = ?2)
                AND (?3 IS NULL OR account_id = ?3)
                AND (?4 IS NULL OR category_id = ?4)
-               AND (?5 IS NULL OR occurred_date >= ?5)
-               AND (?6 IS NULL OR occurred_date <= ?6)
+               AND (?5 IS NULL OR scope = ?5)
+               AND (?6 IS NULL OR occurred_date >= ?6)
+               AND (?7 IS NULL OR occurred_date <= ?7)
              ORDER BY occurred_at DESC, id DESC
-             LIMIT ?7"
+             LIMIT ?8"
         );
         let limit = if query.limit == 0 { 50 } else { query.limit } as i64;
         let mut stmt = self.conn().prepare(&sql)?;
@@ -291,6 +352,7 @@ impl Db {
                 query.status.map(|s| s.as_str()),
                 query.account_id.map(|v| v.to_string()),
                 query.category_id.map(|v| v.to_string()),
+                query.scope.map(|s| s.as_str()),
                 query.from_date,
                 query.to_date,
                 limit,
@@ -651,6 +713,84 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
+
+    /// Classify a transaction as personal or business (or clear it). Idempotent.
+    pub fn set_transaction_scope(&self, id: Uuid, scope: Option<ExpenseScope>) -> Result<()> {
+        let txn = self
+            .get_transaction(id)?
+            .ok_or_else(|| StorageError::NotFound(format!("transaction {id}")))?;
+        if txn.scope == scope {
+            return Ok(());
+        }
+        let hlc = self.next_hlc()?;
+        let tx = self.conn().unchecked_transaction()?;
+        tx.execute(
+            "UPDATE transactions SET scope = ?1, updated_at = ?2, device_id = ?3
+             WHERE id = ?4",
+            rusqlite::params![
+                scope.map(|s| s.as_str()),
+                hlc.to_string(),
+                self.device_id(),
+                id.to_string()
+            ],
+        )?;
+        self.append_op(
+            &tx,
+            txn.ledger_id,
+            &hlc,
+            "transaction",
+            id,
+            "patch",
+            &serde_json::json!({ "scope": scope.map(|s| s.as_str()) }),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Stamp `reported_at` on every confirmed business expense in the date range
+    /// that has not been sent to the accountant yet. Returns the number stamped.
+    pub fn mark_business_reported(&self, ledger_id: Uuid, from: &str, to: &str) -> Result<usize> {
+        let ids: Vec<Uuid> = {
+            let mut stmt = self.conn().prepare(
+                "SELECT id FROM transactions
+                 WHERE ledger_id = ?1 AND scope = 'business' AND amount_minor < 0
+                   AND status = 'confirmed' AND deleted_at IS NULL
+                   AND merged_into_id IS NULL AND transfer_group_id IS NULL
+                   AND occurred_date BETWEEN ?2 AND ?3 AND reported_at IS NULL",
+            )?;
+            let rows = stmt
+                .query_map(rusqlite::params![ledger_id.to_string(), from, to], |row| {
+                    crate::repo::get_uuid(row, "id")
+                })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let mut marked = 0;
+        for id in ids {
+            let hlc = self.next_hlc()?;
+            let reported_at = now_utc();
+            let tx = self.conn().unchecked_transaction()?;
+            let changed = tx.execute(
+                "UPDATE transactions SET reported_at = ?1, updated_at = ?1, device_id = ?2
+                 WHERE id = ?3 AND reported_at IS NULL",
+                rusqlite::params![reported_at, self.device_id(), id.to_string()],
+            )?;
+            if changed > 0 {
+                self.append_op(
+                    &tx,
+                    ledger_id,
+                    &hlc,
+                    "transaction",
+                    id,
+                    "patch",
+                    &serde_json::json!({ "reported_at": reported_at }),
+                )?;
+                marked += 1;
+            }
+            tx.commit()?;
+        }
+        Ok(marked)
+    }
 }
 
 fn map_insert_error(err: rusqlite::Error) -> StorageError {
@@ -678,12 +818,23 @@ fn map_transaction(row: &Row<'_>) -> rusqlite::Result<Transaction> {
     let status: String = row.get("status")?;
     let source: String = row.get("source")?;
     let channel: Option<String> = row.get("channel")?;
+    let scope: Option<String> = row.get("scope")?;
+    let reimbursable: i64 = row.get("reimbursable")?;
     Ok(Transaction {
         id: crate::repo::get_uuid(row, "id")?,
         ledger_id: crate::repo::get_uuid(row, "ledger_id")?,
         account_id: crate::repo::get_uuid(row, "account_id")?,
         amount_minor: row.get("amount_minor")?,
         currency: row.get("currency")?,
+        scope: match scope {
+            Some(raw) => Some(crate::repo::parse_enum(&raw, "transaction.scope")?),
+            None => None,
+        },
+        business_party: row.get("business_party")?,
+        invoice_number: row.get("invoice_number")?,
+        vat_minor: row.get("vat_minor")?,
+        reimbursable: reimbursable != 0,
+        reported_at: row.get("reported_at")?,
         occurred_at: row.get("occurred_at")?,
         occurred_date: row.get("occurred_date")?,
         category_id: crate::repo::get_opt_uuid(row, "category_id")?,

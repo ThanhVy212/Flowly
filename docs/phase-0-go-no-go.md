@@ -1,13 +1,17 @@
 # Phase 0 — Kết luận khả thi (go / no-go)
 
-Ngày: 2026-12-13 (cập nhật 2026-12-14: thêm khung UI Tauri 2 chạy thật bằng GNU).
+Ngày: 2026-12-13 (cập nhật 2026-12-14: khung UI Tauri 2 chạy thật bằng GNU;
+2026-12-15: schema v2 phân loại cá nhân/doanh nghiệp, báo cáo kế toán, thanh tiêu
+đề tự vẽ).
 Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
 
 ## 1. Kết luận
 
 | Hạng mục | Kết luận | Căn cứ |
 | --- | --- | --- |
-| Lõi dữ liệu trên Windows | **GO** | 65 test xanh; CLI chạy end-to-end |
+| Lõi dữ liệu trên Windows | **GO** | 66 test xanh; CLI chạy end-to-end |
+| Phân loại cá nhân / doanh nghiệp + báo cáo kế toán | **GO** | schema v2, CSV UTF-8 BOM, đã kiểm chứng qua CLI và UI |
+| OCR hóa đơn | **NO-GO (chưa làm)** | chưa có engine OCR; chưa có ảnh mẫu/JSON mong đợi |
 | SQLCipher trên máy này | **GO (GNU)**, **GO sau khi cài MSVC** | đã mở DB mã hóa, `cipher_version = 4.21.0 community` |
 | Backup/restore | **GO** | roundtrip test + restore thật vào DB mới, số dư khớp manifest |
 | Parser ngân hàng thật | **NO-GO (chưa đủ dữ liệu)** | chưa có mẫu thật; mọi template là giả thuyết |
@@ -22,15 +26,15 @@ bởi kiến trúc.
 
 ## 2. Đã chứng minh (có thể kiểm tra lại)
 
-### 2.1 Test tự động — 65 test
+### 2.1 Test tự động — 66 test
 
 | Crate | Nội dung | Số test |
 | --- | --- | --- |
 | `xu-domain` | Money, HLC, dedup rules, parse ngày/giờ | 24 |
-| `xu-storage` | schema/migration, CRUD, op-log, import, dedup, transfer, merge, checkpoint | 12 |
+| `xu-storage` | schema/migration v1→v2, CRUD, op-log, import, dedup, transfer, merge, checkpoint, scope | 12 |
 | `xu-ingest` | số tiền VN, CSV debit/credit + signed + skip_rows, cp1258, template email | 13 |
 | `xu-categorize` | bỏ dấu, chuẩn hóa merchant, luật ưu tiên | 6 |
-| `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift | 6 |
+| `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift, tách cá nhân/doanh nghiệp + CSV kế toán | 7 |
 | `xu-backup` | roundtrip, sai mật khẩu, sửa file, backup cũ | 4 |
 
 Chạy lại:
@@ -55,6 +59,11 @@ cargo test -p xu-backup --features plain
 - `balance`, `report top`, `report monthly`, `report drift`, `checkpoint add/list`.
 - `import message` với template MB (dữ liệu synthetic).
 - `backup create/info/verify/restore` — restore vào DB mới, `doctor` báo DB hợp lệ.
+- `txn add --scope personal|business --party ... --invoice ... --vat ...
+  --reimbursable`, `txn scope <id>`, `report scope --year 2026`,
+  `report business --month 2026-12 --csv <path> --mark-reported` — đã chạy trên
+  DB tạm: tách đúng cá nhân/doanh nghiệp/chưa phân loại, so cùng kỳ năm trước,
+  CSV có BOM `EF BB BF`, VAT tính từ tổng, `--mark-reported` bấm lại = 0 dòng.
 
 ### 2.3 SQLCipher
 
@@ -71,8 +80,8 @@ cargo test -p xu-backup --features plain
 
 ### 2.4 UI Tauri 2 + SvelteKit (đã chạy thật bằng GNU)
 
-- `apps/windows`: SvelteKit 2 + Svelte 5, `adapter-static`; 4 màn hình (Tổng
-  quan, Nhập tay, Chờ duyệt, Nhập sao kê) + panel backup. Backend
+- `apps/windows`: SvelteKit 2 + Svelte 5, `adapter-static`; 5 màn hình (Tổng
+  quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê) + panel backup. Backend
   `apps/windows/src-tauri` gọi thẳng `xu-storage`/`xu-ingest`/`xu-analytics`/
   `xu-backup`, không viết lại logic.
 - `npm run check` = 0 lỗi / 0 cảnh báo; `npm run build` ghi `build/` thành công.
@@ -95,11 +104,35 @@ cargo test -p xu-backup --features plain
 - Tạo backup qua UI (mật khẩu 12+ ký tự): báo "Đã tạo backup: 5 giao dịch"; CLI
   `backup verify` xác nhận `.xubk` hợp lệ (Argon2id, XChaCha20, 5 giao dịch).
 - Giao diện theo phong cách macOS, 3 chế độ Tự động/Sáng/Tối: đã chụp cửa sổ
-  thật ở cả 4 màn hình × 2 theme; theme lưu qua lần khởi động lại; thanh tiêu đề
-  native đổi màu theo (quyền `core:window:allow-set-theme`).
+  thật ở cả 5 màn hình × 2 theme; theme lưu qua lần khởi động lại.
+- **Thanh tiêu đề tự vẽ** (`decorations: false`): nút đóng/thu nhỏ/phóng to kiểu
+  macOS, kéo cửa sổ bằng vùng tiêu đề. Lý do: Windows 10 tô chữ caption xám gần
+  như không đọc được khi cửa sổ mất focus ở theme tối. Đã bấm thử cả ba nút và
+  kéo cửa sổ trên cửa sổ thật.
+- **Ô ngày dd/mm/yyyy**: `DateField.svelte` phủ một `<input type="date">` trong
+  suốt lên trên phần hiển thị `dd/mm/yyyy`, nên vẫn dùng lịch native của Windows
+  nhưng không còn hiện `MM/DD/YYYY`. Ngày trong bảng cũng đổi sang `dd/mm/yyyy`.
 - **Chưa test**: hộp thoại chọn file/lưu file của Windows (đã nhập đường dẫn
   thẳng vào ô để test); bấm thử bằng tay sẽ kiểm tra nốt phần này.
-- **Chưa làm**: build release/NSIS, icon thật, DPAPI cho khóa.
+- **Giới hạn đã biết**: hộp thoại file là của Windows/WebView2 nên theo theme hệ
+  điều hành, **không** theo theme app; không sửa được từ phía app.
+- **Chưa làm**: build release/NSIS, icon thật, DPAPI cho khóa, OCR hóa đơn.
+
+### 2.5 Phân loại cá nhân / doanh nghiệp (đã kiểm chứng qua UI)
+
+- Trang **Nhập tay**: chọn Chưa phân loại / Cá nhân / Doanh nghiệp; chọn Doanh
+  nghiệp thì hiện thêm nhà cung cấp, số hóa đơn, VAT và "Cần hoàn ứng". Đã nhập
+  thật một giao dịch doanh nghiệp −1.250.000 ₫ qua UI, CLI đọc lại thấy
+  `scope: Business`, `vat_minor: 145455`, `reimbursable: true`, `business_party`.
+- Trang **Chờ duyệt**: đổi loại từng dòng bằng combobox → báo "Đã chuyển sang
+  chi tiêu cá nhân", CLI xác nhận `scope: Personal`.
+- Trang **Tổng quan**: panel "Cá nhân & doanh nghiệp" hiện ba số (cá nhân, doanh
+  nghiệp, chưa phân loại) chỉ từ giao dịch đã duyệt.
+- Trang **Báo cáo**: bảng 12 tháng so cùng kỳ năm trước (tháng chưa có dữ liệu
+  năm trước hiện `—` thay vì số ảo) + bảng chi phí doanh nghiệp theo tháng + nút
+  xuất CSV cho kế toán.
+- Duyệt 4 giao dịch qua UI → báo cáo doanh nghiệp tháng 12 có 5 dòng, tổng
+  7.650.000 ₫, VAT 436.364 ₫, hoàn ứng 2.750.000 ₫; khớp với CLI.
 
 ## 3. Chưa chứng minh (và vì sao)
 
@@ -110,6 +143,7 @@ cargo test -p xu-backup --features plain
 | Excel/PDF sao kê | mẫu thật + thư viện | hiện chỉ CSV |
 | IMAP/OAuth | tài khoản email + quyết định lưu token | chưa tự động lấy email |
 | UI: hộp thoại chọn file | thao tác tay trên hộp thoại Windows | import/backup đã chạy khi nhập đường dẫn trực tiếp |
+| OCR hóa đơn | 10–20 ảnh/scan hóa đơn + JSON trường mong đợi + chọn engine (Tesseract/PaddleOCR) | chưa có OCR; hiện chỉ nhập tay hoặc CSV |
 | Build phát hành | MSVC + ký số (tùy chọn) | bản GNU chỉ để dev; NSIS chưa chạy |
 | Crash safety | test giả lập kill -9 | mới dựa trên transaction/WAL |
 | `cargo audit`/CI | cấu hình CI | chưa quét lỗ hổng định kỳ |
@@ -128,6 +162,8 @@ cargo test -p xu-backup --features plain
 
    Không còn chặn việc phát triển UI: frontend đã chốt SvelteKit và khung UI đã
    chạy bằng GNU (xem §2.4).
+3. **Nếu muốn OCR**: ảnh mẫu hóa đơn (chụp điện thoại + scan PDF) kèm JSON
+   trường mong đợi, và chọn engine chạy nội bộ (không gửi ảnh lên cloud).
 
 ### Nên có
 
@@ -143,6 +179,7 @@ cargo test -p xu-backup --features plain
 | Khóa DB nằm cạnh DB | trung bình | DPAPI/Credential Manager ở giai đoạn 2 (đã ghi threat model) |
 | Quên mật khẩu backup | trung bình | cảnh báo rõ; cân nhắc recovery key |
 | Dedup bỏ sót/gộp sai | trung bình | pending + flag + unmerge; không tự xóa |
+| Giao dịch chưa phân loại bị bỏ quên | trung bình | luôn hiện riêng ở Tổng quan và Báo cáo; không tự gán mặc định |
 | Build MSVC lỗi môi trường | thấp | đã có đường GNU dự phòng để dev |
 | UI làm chậm lõi | thấp | CLI và lõi tách rời, UI chỉ gọi crate |
 
@@ -150,7 +187,8 @@ cargo test -p xu-backup --features plain
 
 1. Nhận mẫu → chỉnh `packs/vn/*` → đánh dấu `verified` cho từng nguồn.
 2. Hoàn thiện UI trên khung đã có: bấm thử import sao kê + backup qua hộp thoại,
-   icon thật, hiển thị danh mục/ngân sách.
+   icon thật, hiển thị danh mục/ngân sách. Thêm luật tự gợi ý cá nhân/doanh
+   nghiệp theo merchant (chỉ gợi ý, không tự gán).
 3. Cài MSVC + WebView2 → build `xu-cli` và `xu-windows` bản release, đóng gói NSIS.
 4. IMAP chỉ đọc theo allowlist sender, token trong Credential Manager.
 5. Excel/PDF, MoMo, ngân sách, định kỳ (giai đoạn 3).

@@ -7,7 +7,7 @@
     listTransactions,
     monthRange
   } from '$lib/backend';
-  import { accountTypeLabel, formatMoney, formatSigned } from '$lib/format';
+  import { accountTypeLabel, formatDate, formatMoney, formatSigned } from '$lib/format';
   import { app, message } from '$lib/state.svelte';
   import type { SummaryDto, TxnDto } from '$lib/types';
 
@@ -71,6 +71,15 @@
     }
   }
 
+  function share(part: number): string {
+    if (!summary) return '0%';
+    const total =
+      summary.split.personalExpenseMinor +
+      summary.split.businessExpenseMinor +
+      summary.split.unclassifiedExpenseMinor;
+    return total > 0 ? `${Math.max(0, (part / total) * 100).toFixed(1)}%` : '0%';
+  }
+
   onMount(load);
 </script>
 
@@ -113,6 +122,61 @@
     <div class="hint"><a href="/pending">Duyệt ngay →</a></div>
   </div>
 </div>
+
+{#if summary}
+  <section class="panel">
+    <div class="row-flex" style="justify-content:space-between;margin-bottom:2px">
+      <div>
+        <h2 style="margin-bottom:2px">Cá nhân &amp; doanh nghiệp</h2>
+        <div class="sub" style="margin-bottom:0">
+          Chi tiêu tháng này, tách phần gửi kế toán. Chỉ tính giao dịch đã duyệt.
+        </div>
+      </div>
+      <a class="btn secondary small" href="/report">Báo cáo chi tiết →</a>
+    </div>
+
+    <div class="split-bar" style="margin-top:14px">
+      <span class="personal" style="width:{share(summary.split.personalExpenseMinor)}"></span>
+      <span class="business" style="width:{share(summary.split.businessExpenseMinor)}"></span>
+      <span class="unclassified" style="width:{share(summary.split.unclassifiedExpenseMinor)}"></span>
+    </div>
+    <div class="legend" style="margin-bottom:14px">
+      <span><i class="personal"></i>Cá nhân</span>
+      <span><i class="business"></i>Doanh nghiệp</span>
+      <span><i class="unclassified"></i>Chưa phân loại</span>
+    </div>
+
+    <div class="stat-row">
+      <div class="stat">
+        <div class="label">Chi cá nhân</div>
+        <div class="value pos">
+          {formatMoney(summary.split.personalExpenseMinor, summary.split.currency)}
+        </div>
+        <div class="note">So sánh với cùng kỳ ở trang Báo cáo</div>
+      </div>
+      <div class="stat">
+        <div class="label">Chi doanh nghiệp</div>
+        <div class="value" style="color:#0a84ff">
+          {formatMoney(summary.split.businessExpenseMinor, summary.split.currency)}
+        </div>
+        <div class="note">Xuất CSV để gửi kế toán</div>
+      </div>
+      <div class="stat">
+        <div class="label">Chưa phân loại</div>
+        <div class="value">
+          {formatMoney(summary.split.unclassifiedExpenseMinor, summary.split.currency)}
+        </div>
+        <div class="note">
+          {#if summary.split.unclassifiedExpenseMinor > 0}
+            <a href="/pending">Phân loại ngay →</a>
+          {:else}
+            Đã phân loại hết
+          {/if}
+        </div>
+      </div>
+    </div>
+  </section>
+{/if}
 
 <section class="panel">
   <div class="row-flex" style="justify-content:space-between">
@@ -210,9 +274,12 @@
         <tbody>
           {#each recent as txn (txn.id)}
             <tr>
-              <td class="muted nowrap">{txn.occurredDate}</td>
+              <td class="muted nowrap">{formatDate(txn.occurredDate)}</td>
               <td>
                 {txn.note || '(không ghi chú)'}
+                {#if txn.scope === 'business'}
+                  <span class="badge scope-business" style="margin-left:6px">DN</span>
+                {/if}
                 {#if txn.category}<div class="muted" style="font-size:12px">{txn.category}</div>{/if}
               </td>
               <td class="muted">{txn.accountName}</td>

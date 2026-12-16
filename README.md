@@ -1,20 +1,23 @@
-# Xu — quản lý chi tiêu cá nhân (Windows-first)
+# Flowly — quản lý chi tiêu cá nhân (Windows-first)
 
-Xu là ứng dụng quản lý chi tiêu cá nhân cho người dùng Việt Nam: nhập giao dịch
-thủ công, nhập sao kê ngân hàng (CSV), đọc email/SMS giao dịch theo template,
-chống trùng giữa các nguồn, báo cáo thu/chi và **backup mã hóa có kiểm thử
-restore**. Kế hoạch gốc: [`plan-v3.md`](plan-v3.md).
+Flowly (tên kỹ thuật trong mã nguồn: **Xu**) là ứng dụng quản lý chi tiêu cá nhân
+cho người dùng Việt Nam: nhập giao dịch thủ công, nhập sao kê ngân hàng (CSV), đọc
+email/SMS giao dịch theo template, chống trùng giữa các nguồn, tách chi tiêu cá
+nhân/doanh nghiệp, báo cáo thu/chi và **backup mã hóa có kiểm thử restore**. Kế
+hoạch gốc: [`plan-v3.md`](plan-v3.md).
 
 Trạng thái hiện tại: **Giai đoạn 1 (lõi + CLI) đã chạy được** và **khung UI
-Tauri 2 đã chạy thật trên máy này** (4 màn hình, DB SQLCipher). Giai đoạn 0 mới
-xong phần kỹ thuật. IMAP, Excel/PDF, sync và template sao kê thật **chưa làm**
-(xem [`docs/phase-0-go-no-go.md`](docs/phase-0-go-no-go.md)).
+Tauri 2 đã chạy thật trên máy này** (5 màn hình, DB SQLCipher, báo cáo cá nhân /
+doanh nghiệp). Giai đoạn 0 mới xong phần kỹ thuật. IMAP, Excel/PDF, OCR hóa đơn,
+sync và template sao kê thật **chưa làm** (xem
+[`docs/phase-0-go-no-go.md`](docs/phase-0-go-no-go.md)).
 
 ## Đã có gì
 
 | Thành phần | Trạng thái |
 | --- | --- |
 | Schema P0 + migration + `op_log`/HLC | Xong (`docs/schema.sql`) |
+| Schema v2: `scope` cá nhân/doanh nghiệp + trường kế toán | Xong (`docs/schema-v2.sql`, migration tự động) |
 | SQLCipher (khóa 32 byte), WAL, foreign keys | Xong; đã mở DB mã hóa thật (`cipher_version = 4.21.0`) trên máy này bằng toolchain GNU |
 | Giao dịch: pending → confirm, sửa/xóa mềm, transfer, merge/unmerge | Xong, có test |
 | Import CSV theo profile TOML + fingerprint chống trùng + undo batch | Xong, có test |
@@ -22,10 +25,11 @@ xong phần kỹ thuật. IMAP, Excel/PDF, sync và template sao kê thật **ch
 | Dedup chéo nguồn (merge 1-1, ambiguous → flag) | Xong cho luồng email/SMS |
 | Chuẩn hóa merchant + luật phân loại tiếng Việt | Xong, luật mặc định |
 | Báo cáo: số dư, dòng tiền, top danh mục, theo tháng, lệch checkpoint | Xong |
+| Tách chi tiêu cá nhân / doanh nghiệp + báo cáo kế toán CSV | Xong; có test và kiểm chứng qua CLI + UI |
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
-| UI Tauri 2 + SvelteKit | Khung xong: 4 màn hình + backend Tauri gọi thẳng crate lõi; đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
-| IMAP/OAuth, Excel, PDF, MoMo export | Chưa |
+| UI Tauri 2 + SvelteKit | Xong khung + 5 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
+| IMAP/OAuth, Excel, PDF, MoMo export, OCR hóa đơn | Chưa |
 
 ## Build
 
@@ -66,15 +70,20 @@ cargo build -p xu-cli --no-default-features --features plain
 
 Mã ở `apps/windows/` (SvelteKit 2 + Svelte 5, `adapter-static`) và
 `apps/windows/src-tauri/` (backend Rust gọi thẳng các crate lõi, nên chống trùng,
-op-log và backup hành xử y như CLI). Bốn màn hình: **Tổng quan**, **Nhập tay**,
-**Chờ duyệt**, **Nhập sao kê**, kèm panel backup ở sidebar.
+op-log và backup hành xử y như CLI). Năm màn hình: **Tổng quan**, **Nhập tay**,
+**Chờ duyệt**, **Báo cáo**, **Nhập sao kê**, kèm panel backup ở sidebar.
 
 Giao diện theo phong cách macOS (Sonoma/Sequoia): sidebar trong mờ, hairline
 separator, corner liên tục, bảng dạng inset list, chữ kiểu SF, công tắc và
 checkbox tuỳ biến, scrollbar mảnh. Có **ba chế độ giao diện** — Tự động (theo
 Windows) / Sáng / Tối — chọn ở cuối sidebar, lưu trong `localStorage` và áp
-trước lần vẽ đầu tiên; ở chế độ Tối app gọi `window.setTheme()` để thanh tiêu đề
-native cũng tối theo. Toàn bộ bằng CSS, không thêm thư viện UI.
+trước lần vẽ đầu tiên. Toàn bộ bằng CSS, không thêm thư viện UI.
+
+Thanh tiêu đề do **app tự vẽ** (`decorations: false`) với ba nút kiểu macOS và
+vùng kéo riêng, vì Windows 10 tô chữ caption xám gần như không đọc được khi cửa
+sổ mất focus ở theme tối. Ô nhập ngày hiển thị `dd/mm/yyyy` (lịch native vẫn
+dùng được). **Giới hạn**: hộp thoại chọn/lưu file là của Windows/WebView2 nên
+theo theme hệ điều hành, không theo theme app.
 
 ```powershell
 cd apps\windows
@@ -113,6 +122,13 @@ khoản, nhập giao dịch chờ duyệt, duyệt giao dịch; nhập sao kê C
 lệ. Sau đó CLI đọc đúng cùng DB (số dư 4.955.000 ₫). Còn **chưa bấm thử** hộp
 thoại chọn/lưu file của Windows.
 
+Phân loại cá nhân/doanh nghiệp cũng đã chạy qua UI thật: nhập giao dịch doanh
+nghiệp kèm nhà cung cấp/số hóa đơn/VAT/hoàn ứng, đổi loại ở trang Chờ duyệt,
+xem panel tách chi tiêu ở Tổng quan và bảng tháng + bảng kế toán ở trang Báo
+cáo; CLI đọc lại cùng DB thấy đúng `scope`, `vat_minor`, `reimbursable`.
+**Chưa có OCR**: chưa có engine đọc ảnh hóa đơn, cần ảnh mẫu + JSON trường mong
+đợi trước khi làm.
+
 Lưu ý khi build bằng GNU: `src-tauri/Cargo.toml` dùng `crate-type = ["rlib"]`
 (không `cdylib`) vì MinGW chặn DLL quá 65.535 export
 (`export ordinal too large`); bản desktop không cần `cdylib`. Gói cài NSIS
@@ -147,6 +163,15 @@ xu --db D:\xu\xu.db import statement acb.csv --account "MB Bank" `
 # 5. Báo cáo
 xu --db D:\xu\xu.db balance
 xu --db D:\xu\xu.db report top --from 2026-12-01 --to 2026-12-31
+
+# 5a. Cá nhân / doanh nghiệp (chỉ giao dịch đã duyệt mới vào báo cáo)
+xu --db D:\xu\xu.db txn add --account "MB Bank" --amount "-2.000.000" --scope business `
+  --party "Công ty TNHH ABC" --invoice "HD-001" --vat "181.818" --reimbursable
+xu --db D:\xu\xu.db txn scope <id> personal
+xu --db D:\xu\xu.db report scope --year 2026
+xu --db D:\xu\xu.db report business --month 2026-12 --csv ke-toan.csv --mark-reported
+
+# CSV kế toán: UTF-8 có BOM (Excel), ngày dd/mm/yyyy, VAT đã nằm trong tổng.
 
 # 5b. Đối chiếu số dư thực tế (từ sao kê) với sổ
 xu --db D:\xu\xu.db checkpoint add --account "MB Bank" --balance "20.175.433"
@@ -193,6 +218,7 @@ Chi tiết: [`docs/threat-model.md`](docs/threat-model.md).
 ## Tài liệu
 
 - [`docs/schema.sql`](docs/schema.sql) — schema P0 đã freeze
+- [`docs/schema-v2.sql`](docs/schema-v2.sql) — migration 2: `scope` + trường kế toán
 - [`docs/phase-0-source-matrix.md`](docs/phase-0-source-matrix.md) — nguồn dữ liệu & mẫu cần
 - [`docs/phase-0-decision-log.md`](docs/phase-0-decision-log.md) — quyết định kỹ thuật
 - [`docs/threat-model.md`](docs/threat-model.md)
