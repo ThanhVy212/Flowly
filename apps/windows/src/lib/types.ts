@@ -158,6 +158,18 @@ export interface ImportReportDto {
   rowErrors: RowErrorDto[];
 }
 
+export interface ReceiptFieldsDto {
+  seller: string | null;
+  date: string | null;
+  invoiceNumber: string | null;
+  totalMinor: number | null;
+  vatMinor: number | null;
+  currency: string;
+  rawText: string;
+  engineLanguage: string | null;
+  warnings: string[];
+}
+
 export interface BackupInfoDto {
   createdAt: string;
   transactionCount: number;

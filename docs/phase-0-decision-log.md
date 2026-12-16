@@ -201,6 +201,43 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   `xu-theme` trong `localStorage`: đổi chỉ để đẹp sẽ phá CLI, đường dẫn DB và
   migration hiện có, không đem lại lợi ích. Khi publish mới cân nhắc đổi.
 
+## D21. Không đăng nhập ngân hàng/MoMo trong app; nhập liệu bằng sao kê + OCR + nhập tay
+
+- Ngân hàng Việt Nam **không có API cá nhân** kiểu Open Banking; không có OAuth
+  cho khách hàng cá nhân. Mọi cách "đăng nhập hộ" đều phải lưu mật khẩu, vượt
+  OTP/2FA và vi phạm điều khoản ngân hàng — rủi ro khóa tài khoản, mất tiền, và
+  app phải chịu trách nhiệm cho thông tin đăng nhập.
+- **Không** scrape web/app ngân hàng, **không** lưu mật khẩu/OTP, **không** giả
+  lập thiết bị. Giữ nguyên nguyên tắc cũ: "không thu thập mật khẩu internet
+  banking, không scrape ngân hàng".
+- Nguồn nhập thay thế, theo thứ tự ưu tiên:
+  1. **Sao kê tải từ Internet Banking** (CSV/XLSX/PDF) — người dùng tự đăng nhập
+     trên trình duyệt của họ, tải file, app chỉ đọc file. Không chia sẻ credentials.
+  2. **Ảnh thông báo/lịch sử trong app ngân hàng** — OCR (D22) hoặc nhập tay.
+  3. **Email giao dịch** — chỉ khi ngân hàng thực sự gửi; không còn là giả định
+     bắt buộc cho MB.
+  4. **Cầu nối thông báo điện thoại** (chỉ khi có thiết bị thứ hai): app Android
+     đọc notification với quyền người dùng, hoặc iOS Shortcut đọc SMS, gửi vào
+     endpoint nội bộ. Không lưu credentials ngân hàng.
+- Hệ quả: MVP không còn hứa "tự động realtime". Độ phủ thực tế đo bằng số dòng
+  sao kê khớp; nếu < 80%/tháng hoặc > 30 phút nhập tay/tháng thì cắt phạm vi.
+
+## D22. OCR hóa đơn: `Windows.Media.Ocr` (offline), không gửi ảnh lên mạng
+
+- Engine: [`crates/xu-ocr`](crates/xu-ocr) gọi `Windows.Media.Ocr` — có sẵn trong
+  Windows 10/11, không tải model, không cần admin, không gửi ảnh đi đâu.
+- Ưu tiên `vi-VN`, tự lùi về `en-US` và **cảnh báo** nếu thiếu gói tiếng Việt.
+- Dựng lại **hàng thị giác** từ bounding box của từ (cột nhãn + cột số tiền trên
+  cùng một dòng giấy) trước khi parse, vì OCR hay trả nhãn và số thành hai dòng
+  rời nhau. Parser chịu được biến dạng thường gặp: `Tổng` → `T6nq`/`T6ng tibn`,
+  `Số :` tách khỏi số hóa đơn.
+- Đo trên 10 ảnh thật (gói `en-US`): ngày 5/10, tổng tiền 5/10, người bán 10/10,
+  VAT 1/10. Không tự lưu: UI luôn hiện văn bản OCR thô và cảnh báo để người dùng
+  sửa. Cài gói OCR tiếng Việt sẽ cải thiện dấu; nếu vẫn chưa đủ, cân nhắc
+  Tesseract/PaddleOCR sau (đổi backend, giữ nguyên parser).
+- Ảnh thật nằm ở `packs/vn/tests/real/ocr_bill/` và **đã gitignore**; nhãn đối
+  chiếu ở `docs/data-samples/ocr-labels.template.csv` (cũng không chứa ảnh).
+
 ## Quyết định còn mở
 
 

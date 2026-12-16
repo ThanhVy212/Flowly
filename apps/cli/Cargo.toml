@@ -15,6 +15,7 @@ xu-backup = { workspace = true }
 xu-categorize = { workspace = true }
 xu-domain = { workspace = true }
 xu-ingest = { workspace = true }
+xu-ocr = { workspace = true }
 xu-storage = { workspace = true }
 
 anyhow = { workspace = true }

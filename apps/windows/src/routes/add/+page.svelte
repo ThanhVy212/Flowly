@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { addTransaction, isTauri, listAccounts, listCategories } from '$lib/backend';
+  import { addTransaction, isTauri, listAccounts, listCategories, pickFile, readReceipt } from '$lib/backend';
   import DateField from '$lib/DateField.svelte';
   import { formatMoney, todayIso } from '$lib/format';
   import { message } from '$lib/state.svelte';
@@ -26,6 +26,10 @@
   let vat = $state('');
   let reimbursable = $state(false);
   let status = $state<'pending' | 'confirmed'>('pending');
+  let ocrBusy = $state(false);
+  let ocrWarnings = $state<string[]>([]);
+  let ocrText = $state<string | null>(null);
+  let ocrLanguage = $state<string | null>(null);
 
   let visibleCategories = $derived(
     categories.filter((category) => {
@@ -107,11 +111,55 @@
       invoiceNumber = '';
       vat = '';
       reimbursable = false;
+      ocrWarnings = [];
+      ocrText = null;
+      ocrLanguage = null;
     } catch (err) {
       error = message(err);
     } finally {
       saving = false;
     }
+  }
+
+  async function scanReceipt() {
+    error = null;
+    notice = null;
+    if (!isTauri) {
+      error = 'Chế độ xem trước: đọc hóa đơn cần app Tauri.';
+      return;
+    }
+    try {
+      const file = await pickFile([
+        { name: 'Ảnh hóa đơn', extensions: ['jpg', 'jpeg', 'png', 'webp'] }
+      ]);
+      if (!file) return;
+      ocrBusy = true;
+      const fields = await readReceipt(file);
+      if (fields.seller) {
+        note = fields.seller;
+        if (scope === 'business') businessParty = fields.seller;
+      }
+      if (fields.date) date = fields.date;
+      if (fields.totalMinor !== null) amount = vnd(-fields.totalMinor);
+      if (fields.invoiceNumber) invoiceNumber = fields.invoiceNumber;
+      if (fields.vatMinor !== null) vat = vnd(fields.vatMinor);
+      ocrWarnings = fields.warnings;
+      ocrText = fields.rawText;
+      ocrLanguage = fields.engineLanguage;
+      if (fields.totalMinor === null) {
+        error = 'Không đọc được tổng tiền — nhập tay rồi đối chiếu văn bản OCR bên dưới.';
+      } else {
+        notice = 'Đã đọc ảnh — kiểm tra lại số tiền, ngày và nội dung trước khi lưu.';
+      }
+    } catch (err) {
+      error = message(err);
+    } finally {
+      ocrBusy = false;
+    }
+  }
+
+  function vnd(value: number): string {
+    return value.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
   }
 
   onMount(load);
@@ -227,11 +275,66 @@
         <button class="btn" type="submit" disabled={saving}>
           {saving ? 'Đang lưu…' : 'Lưu giao dịch'}
         </button>
+        <button class="btn secondary" type="button" onclick={scanReceipt} disabled={ocrBusy || saving}>
+          {ocrBusy ? 'Đang đọc ảnh…' : 'Đọc hóa đơn từ ảnh'}
+        </button>
         <a class="btn secondary" href="/pending">Xem chờ duyệt</a>
       </div>
     </form>
+
+    {#if ocrWarnings.length > 0}
+      <div class="ocr-warnings">
+        {#each ocrWarnings as warning}
+          <div>• {warning}</div>
+        {/each}
+      </div>
+    {/if}
+    {#if ocrText}
+      <details class="ocr-text">
+        <summary>
+          Văn bản OCR{ocrLanguage ? ` (${ocrLanguage})` : ''} — đối chiếu trước khi lưu
+        </summary>
+        <pre>{ocrText}</pre>
+      </details>
+    {/if}
   {/if}
 
   {#if error}<div class="error-text">{error}</div>{/if}
   {#if notice}<div class="success-text">{notice}</div>{/if}
 </section>
+
+<style>
+  .ocr-warnings {
+    margin-top: 1rem;
+    padding: 0.6rem 0.85rem;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--warn-soft);
+    color: var(--ink);
+    font-size: 0.85rem;
+    line-height: 1.5;
+  }
+  .ocr-text {
+    margin-top: 1rem;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+  .ocr-text summary {
+    cursor: pointer;
+  }
+  .ocr-text pre {
+    margin: 0.5rem 0 0;
+    padding: 0.75rem;
+    max-height: 320px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    color: var(--ink);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.78rem;
+    line-height: 1.45;
+  }
+</style>

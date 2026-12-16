@@ -112,6 +112,16 @@ enum Command {
     },
     /// Kiểm tra sức khỏe DB, khóa, bản backup.
     Doctor,
+    /// Đọc hóa đơn từ ảnh bằng OCR có sẵn của Windows (không gửi ảnh lên mạng).
+    Ocr {
+        image: PathBuf,
+        /// In JSON để máy khác đọc.
+        #[arg(long)]
+        json: bool,
+        /// In cả văn bản OCR thô để chỉnh parser.
+        #[arg(long)]
+        text: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1201,6 +1211,47 @@ fn run() -> Result<()> {
                     println!("cipher:      {}", header.cipher.algorithm);
                     println!("payload:     {} bytes", header.payload_len);
                     println!("giao dịch:   {}", header.manifest.transaction_count);
+                }
+            }
+            Ok(())
+        }
+        Command::Ocr { image, json, text } => {
+            let fields = xu_ocr::read_receipt(&image)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&fields)?);
+            } else {
+                println!("Ảnh:        {}", image.display());
+                if let Some(language) = &fields.engine_language {
+                    println!("OCR:        {language}");
+                }
+                println!(
+                    "Người bán:  {}",
+                    fields.seller.as_deref().unwrap_or("(không đọc được)")
+                );
+                println!(
+                    "Ngày:       {}",
+                    fields.date.as_deref().unwrap_or("(không đọc được)")
+                );
+                println!(
+                    "Số hóa đơn: {}",
+                    fields.invoice_number.as_deref().unwrap_or("—")
+                );
+                match fields.total_minor {
+                    Some(total) => {
+                        println!("Tổng:       {}", format_minor(total, &fields.currency))
+                    }
+                    None => println!("Tổng:       (không đọc được)"),
+                }
+                match fields.vat_minor {
+                    Some(vat) => println!("VAT:        {}", format_minor(vat, &fields.currency)),
+                    None => println!("VAT:        —"),
+                }
+                for warning in &fields.warnings {
+                    println!("Lưu ý:      {warning}");
+                }
+                if text {
+                    println!("--- văn bản OCR ---");
+                    println!("{}", fields.raw_text);
                 }
             }
             Ok(())

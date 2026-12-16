@@ -4,14 +4,15 @@
 
 Flowly (tên kỹ thuật trong mã nguồn: **Xu**) là ứng dụng quản lý chi tiêu cá nhân
 cho người dùng Việt Nam: nhập giao dịch thủ công, nhập sao kê ngân hàng (CSV), đọc
-email/SMS giao dịch theo template, chống trùng giữa các nguồn, tách chi tiêu cá
-nhân/doanh nghiệp, báo cáo thu/chi và **backup mã hóa có kiểm thử restore**. Kế
-hoạch gốc: [`plan-v3.md`](plan-v3.md).
+ảnh hóa đơn bằng OCR có sẵn của Windows, đọc email/SMS giao dịch theo template,
+chống trùng giữa các nguồn, tách chi tiêu cá nhân/doanh nghiệp, báo cáo thu/chi và
+**backup mã hóa có kiểm thử restore**. Kế hoạch gốc: [`plan-v3.md`](plan-v3.md).
 
 Trạng thái hiện tại: **Giai đoạn 1 (lõi + CLI) đã chạy được** và **khung UI
 Tauri 2 đã chạy thật trên máy này** (5 màn hình, DB SQLCipher, báo cáo cá nhân /
-doanh nghiệp). Giai đoạn 0 mới xong phần kỹ thuật. IMAP, Excel/PDF, OCR hóa đơn,
-sync và template sao kê thật **chưa làm** (xem
+doanh nghiệp). Giai đoạn 0 mới xong phần kỹ thuật. IMAP, Excel/PDF, parser sao kê
+thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có engine chạy
+được nhưng còn phụ thuộc gói ngôn ngữ Windows (xem
 [`docs/phase-0-go-no-go.md`](docs/phase-0-go-no-go.md)).
 
 ## Đã có gì
@@ -31,7 +32,8 @@ sync và template sao kê thật **chưa làm** (xem
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
 | UI Tauri 2 + SvelteKit | Xong khung + 5 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
-| IMAP/OAuth, Excel, PDF, MoMo export, OCR hóa đơn | Chưa |
+| OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline) + nút "Đọc hóa đơn từ ảnh" trong màn Nhập tay; chất lượng phụ thuộc gói OCR tiếng Việt |
+| IMAP/OAuth, Excel, PDF, MoMo export, parser sao kê thật | Chưa |
 
 ## Build
 
@@ -128,8 +130,15 @@ Phân loại cá nhân/doanh nghiệp cũng đã chạy qua UI thật: nhập gi
 nghiệp kèm nhà cung cấp/số hóa đơn/VAT/hoàn ứng, đổi loại ở trang Chờ duyệt,
 xem panel tách chi tiêu ở Tổng quan và bảng tháng + bảng kế toán ở trang Báo
 cáo; CLI đọc lại cùng DB thấy đúng `scope`, `vat_minor`, `reimbursable`.
-**Chưa có OCR**: chưa có engine đọc ảnh hóa đơn, cần ảnh mẫu + JSON trường mong
-đợi trước khi làm.
+
+**OCR hóa đơn**: engine [`crates/xu-ocr`](crates/xu-ocr) dùng `Windows.Media.Ocr`
+có sẵn trong Windows 10/11 — không tải model, không gửi ảnh lên mạng. Nút **Đọc
+hóa đơn từ ảnh** ở màn Nhập tay điền người bán, ngày, tổng tiền, số hóa đơn,
+VAT; luôn hiện văn bản OCR thô để đối chiếu trước khi lưu. Đo trên 10 ảnh thật:
+ngày 5/10, tổng tiền 5/10, người bán 10/10 (một số tên bị méo do OCR). Muốn đọc
+dấu tốt hơn, cài **Tiếng Việt + gói OCR** trong Settings → Time & Language →
+Language & region; nếu chưa có, engine tự dùng `en-US` và cảnh báo. Hộp thoại
+chọn ảnh native **chưa bấm thử** trên máy này.
 
 Lưu ý khi build bằng GNU: `src-tauri/Cargo.toml` dùng `crate-type = ["rlib"]`
 (không `cdylib`) vì MinGW chặn DLL quá 65.535 export
@@ -155,6 +164,11 @@ xu --db D:\xu\xu.db txn add --account "MB Bank" --amount "-45.000" --note "GRAB*
 xu --db D:\xu\xu.db pending
 xu --db D:\xu\xu.db confirm <id>
 xu --db D:\xu\xu.db txn transfer --from "MB Bank" --to "MoMo" --amount "200.000" --confirm
+
+# 3b. Đọc hóa đơn từ ảnh (offline, Windows.Media.Ocr; không cần DB)
+xu ocr D:\hoadon\bill.jpg
+xu ocr D:\hoadon\bill.jpg --json     # để máy khác đọc
+xu ocr D:\hoadon\bill.jpg --text     # in văn bản thô để kiểm tra/chỉnh parser
 
 # 4. Nhập sao kê (xem trước, rồi nhập thật)
 xu --db D:\xu\xu.db import statement acb.csv --account "MB Bank" `
@@ -193,13 +207,17 @@ xu --db D:\xu\xu-new.db backup restore D:\xu\backup-2026-12-12.xubk --yes
 Chi tiết định dạng, cách che dữ liệu và ví dụ:
 [`docs/data-samples/README.md`](docs/data-samples/README.md). Tóm tắt:
 
-- **Email ngân hàng**: 20–30 file `.eml` gốc mỗi ngân hàng (Gmail: Show original
-  → Download Original; Outlook: kéo ra thư mục để lấy `.msg`), còn header và body
-  HTML; không forward, không chụp màn hình. Đủ loại ghi nợ/ghi có/thẻ/lỗi/hủy/ngoại tệ.
+- **Email ngân hàng**: chỉ cần nếu ngân hàng thực sự gửi email giao dịch. Nếu chỉ
+  có SMS/app, bỏ mục này — dùng sao kê tải từ Internet Banking và ảnh thông báo
+  trong app. Khi có email: 20–30 file `.eml` gốc mỗi ngân hàng (Gmail: Show
+  original → Download Original; Outlook: kéo ra thư mục để lấy `.msg`), còn header
+  và body HTML; không forward, không chụp màn hình.
 - **Sao kê**: file gốc `.csv`/`.xlsx`/`.pdf` tải từ Internet Banking, 1–2 kỳ mỗi
   ngân hàng; giữ nguyên cột và định dạng số/ngày.
 - **MoMo**: sao kê PDF/Excel (nếu app có), yêu cầu sao kê qua CSKH, export Excel
   từ MoMo Business, hoặc email biên lai/ảnh chụp toàn bộ lịch sử.
+- **Ảnh hóa đơn**: đã nhận 10 ảnh, chuyển vào `packs/vn/tests/real/ocr_bill/`
+  (đã gitignore); nhãn đối chiếu ở `docs/data-samples/ocr-labels.template.csv`.
 - **Map thẻ ↔ tài khoản**: điền
   [`docs/data-samples/card-map.template.csv`](docs/data-samples/card-map.template.csv),
   quan trọng nhất là cột `appears_in_bank_statement` để tránh nhập trùng.

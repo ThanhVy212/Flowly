@@ -30,6 +30,7 @@ xu-ingest = { workspace = true, default-features = false }
 xu-categorize = { workspace = true }
 xu-analytics = { workspace = true, default-features = false }
 xu-backup = { workspace = true, default-features = false }
+xu-ocr = { workspace = true }
 
 [features]
 default = ["sqlcipher"]

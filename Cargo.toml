@@ -7,6 +7,7 @@ members = [
   "crates/xu-categorize",
   "crates/xu-analytics",
   "crates/xu-backup",
+  "crates/xu-ocr",
   "apps/cli",
   "apps/windows/src-tauri",
 ]
@@ -24,6 +25,7 @@ xu-ingest = { path = "crates/xu-ingest" }
 xu-categorize = { path = "crates/xu-categorize" }
 xu-analytics = { path = "crates/xu-analytics" }
 xu-backup = { path = "crates/xu-backup" }
+xu-ocr = { path = "crates/xu-ocr" }
 
 anyhow = "1.0"
 argon2 = "0.6"

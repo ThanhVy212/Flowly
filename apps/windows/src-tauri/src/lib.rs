@@ -1057,6 +1057,11 @@ fn create_backup(
 }
 
 // ---------------------------------------------------------------------------
+#[tauri::command]
+fn read_receipt(path: String) -> std::result::Result<xu_ocr::ReceiptFields, String> {
+    xu_ocr::read_receipt(Path::new(&path)).map_err(|error| format!("{error:#}"))
+}
+
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -1082,6 +1087,7 @@ pub fn run() {
             summary,
             import_preview,
             import_statement,
+            read_receipt,
             create_backup
         ])
         .run(tauri::generate_context!())

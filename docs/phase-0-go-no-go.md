@@ -2,7 +2,7 @@
 
 Ngày: 2026-12-13 (cập nhật 2026-12-14: khung UI Tauri 2 chạy thật bằng GNU;
 2026-12-15: schema v2 phân loại cá nhân/doanh nghiệp, báo cáo kế toán, thanh tiêu
-đề tự vẽ).
+đề tự vẽ; 2026-12-16: OCR hóa đơn bằng Windows.Media.Ocr, bỏ giả định email MB).
 Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
 
 ## 1. Kết luận
@@ -11,11 +11,12 @@ Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
 | --- | --- | --- |
 | Lõi dữ liệu trên Windows | **GO** | 66 test xanh; CLI chạy end-to-end |
 | Phân loại cá nhân / doanh nghiệp + báo cáo kế toán | **GO** | schema v2, CSV UTF-8 BOM, đã kiểm chứng qua CLI và UI |
-| OCR hóa đơn | **NO-GO (chưa làm)** | chưa có engine OCR; chưa có ảnh mẫu/JSON mong đợi |
+| OCR hóa đơn | **GO có điều kiện** | engine offline đã chạy trên 10 ảnh thật; độ chính xác phụ thuộc gói OCR tiếng Việt |
 | SQLCipher trên máy này | **GO (GNU)**, **GO sau khi cài MSVC** | đã mở DB mã hóa, `cipher_version = 4.21.0 community` |
 | Backup/restore | **GO** | roundtrip test + restore thật vào DB mới, số dư khớp manifest |
 | Parser ngân hàng thật | **NO-GO (chưa đủ dữ liệu)** | chưa có mẫu thật; mọi template là giả thuyết |
-| Email/IMAP | **NO-GO (chưa làm)** | mới có engine template, chưa có client IMAP/OAuth |
+| Đăng nhập ngân hàng/MoMo trong app | **NO-GO (cố ý)** | không có API cá nhân; lưu mật khẩu/OTP là rủi ro, xem D21 |
+| Email/IMAP | **NO-GO (chưa làm, và không còn bắt buộc)** | ngân hàng hiện tại không gửi email giao dịch |
 | UI Tauri | **GO cho khung UI (GNU)** | đã chạy thật: DB mã hóa, tạo tài khoản, nhập + duyệt giao dịch qua giao diện |
 | Sync / iOS | **NO-GO theo thiết kế** | chỉ một thiết bị; xem ADR 0002 |
 
@@ -26,7 +27,7 @@ bởi kiến trúc.
 
 ## 2. Đã chứng minh (có thể kiểm tra lại)
 
-### 2.1 Test tự động — 66 test
+### 2.1 Test tự động — 75 test (74 nếu chưa có ảnh hóa đơn thật)
 
 | Crate | Nội dung | Số test |
 | --- | --- | --- |
@@ -36,6 +37,7 @@ bởi kiến trúc.
 | `xu-categorize` | bỏ dấu, chuẩn hóa merchant, luật ưu tiên | 6 |
 | `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift, tách cá nhân/doanh nghiệp + CSV kế toán | 7 |
 | `xu-backup` | roundtrip, sai mật khẩu, sửa file, backup cũ | 4 |
+| `xu-ocr` | tiền VN, ngày, tổng/VAT, nhãn bị OCR méo, smoke test 10 ảnh thật | 8 + 1 |
 
 Chạy lại:
 
@@ -46,7 +48,10 @@ cargo test -p xu-ingest --features plain
 cargo test -p xu-categorize
 cargo test -p xu-analytics --features plain
 cargo test -p xu-backup --features plain
+cargo test -p xu-ocr
 ```
+
+`xu-ocr` chạy thêm `tests/ocr_local.rs` khi có ảnh thật; không có ảnh thì bỏ qua.
 
 ### 2.2 CLI end-to-end (đã chạy thật, DB tạm)
 
@@ -64,6 +69,7 @@ cargo test -p xu-backup --features plain
   `report business --month 2026-12 --csv <path> --mark-reported` — đã chạy trên
   DB tạm: tách đúng cá nhân/doanh nghiệp/chưa phân loại, so cùng kỳ năm trước,
   CSV có BOM `EF BB BF`, VAT tính từ tổng, `--mark-reported` bấm lại = 0 dòng.
+- `ocr <ảnh> [--json] [--text]` — chạy trên 10 ảnh thật; xem §2.6.
 
 ### 2.3 SQLCipher
 
@@ -116,7 +122,7 @@ cargo test -p xu-backup --features plain
   thẳng vào ô để test); bấm thử bằng tay sẽ kiểm tra nốt phần này.
 - **Giới hạn đã biết**: hộp thoại file là của Windows/WebView2 nên theo theme hệ
   điều hành, **không** theo theme app; không sửa được từ phía app.
-- **Chưa làm**: build release/NSIS, icon thật, DPAPI cho khóa, OCR hóa đơn.
+- **Chưa làm**: build release/NSIS, icon thật, DPAPI cho khóa.
 
 ### 2.5 Phân loại cá nhân / doanh nghiệp (đã kiểm chứng qua UI)
 
@@ -134,16 +140,34 @@ cargo test -p xu-backup --features plain
 - Duyệt 4 giao dịch qua UI → báo cáo doanh nghiệp tháng 12 có 5 dòng, tổng
   7.650.000 ₫, VAT 436.364 ₫, hoàn ứng 2.750.000 ₫; khớp với CLI.
 
+### 2.6 OCR hóa đơn (đã chạy trên 10 ảnh thật)
+
+- `xu ocr <ảnh>` gọi `Windows.Media.Ocr` với `vi-VN`, lùi về `en-US` nếu máy
+  chưa có gói tiếng Việt (máy này đang là `en-US`) và in cảnh báo.
+- Dựng lại hàng thị giác từ bounding box: nhãn `Tổng cộng` và số tiền ở cột bên
+  phải được ghép về cùng một dòng trước khi parse, nên tổng tiền đọc đúng ở
+  GÒ COFFEE (334.000 ₫, VAT 167.000 ₫), KOREA MINI MART (40.000 ₫), NANA SHOP
+  (700.000 ₫), KEKO (6.479.000 ₫), BÁCH HÓA XANH (187.954 ₫).
+- Kết quả 10 ảnh: **ngày 5/10, tổng tiền 5/10, người bán 10/10, VAT 1/10**.
+  Ảnh mờ/cắt mất dòng tổng hoặc nghiêng nhiều bị bỏ trống thay vì đoán bừa; UI
+  luôn cho sửa và hiện văn bản thô.
+- UI: nút **Đọc hóa đơn từ ảnh** trong màn Nhập tay (chọn ảnh → điền người bán,
+  ngày, số tiền âm, số hóa đơn, VAT → xem lại → lưu). Phần hộp thoại chọn ảnh
+  native chưa bấm thử bằng tay.
+- Dữ liệu: ảnh ở `packs/vn/tests/real/ocr_bill/` (gitignore); nhãn ở
+  `docs/data-samples/ocr-labels.template.csv`; test `tests/ocr_local.rs` tự bỏ
+  qua khi không có ảnh.
+
 ## 3. Chưa chứng minh (và vì sao)
 
 | Việc | Thiếu gì | Ảnh hưởng |
 | --- | --- | --- |
-| Parser MB/Techcombank/ACB đúng | 20–30 email + 1–2 file sao kê thật đã che | có thể nhập sai/không nhập được |
+| Parser sao kê MB/Techcombank/ACB đúng | 1–2 file sao kê thật đã che mỗi ngân hàng (email chỉ khi ngân hàng có gửi) | có thể nhập sai/không nhập được |
 | MoMo | 1 file export thật + định dạng | chưa có parser |
 | Excel/PDF sao kê | mẫu thật + thư viện | hiện chỉ CSV |
-| IMAP/OAuth | tài khoản email + quyết định lưu token | chưa tự động lấy email |
-| UI: hộp thoại chọn file | thao tác tay trên hộp thoại Windows | import/backup đã chạy khi nhập đường dẫn trực tiếp |
-| OCR hóa đơn | 10–20 ảnh/scan hóa đơn + JSON trường mong đợi + chọn engine (Tesseract/PaddleOCR) | chưa có OCR; hiện chỉ nhập tay hoặc CSV |
+| IMAP/OAuth (tuỳ chọn) | tài khoản email + quyết định lưu token | không còn bắt buộc cho MVP |
+| UI: hộp thoại chọn file | thao tác tay trên hộp thoại Windows | import/backup/OCR đã chạy khi nhập đường dẫn trực tiếp |
+| OCR tiếng Việt chính xác cao | gói OCR tiếng Việt của Windows + nhãn đã duyệt | hiện dùng `en-US` nên mất dấu; ngày/tổng vẫn đọc được 5/10 |
 | Build phát hành | MSVC + ký số (tùy chọn) | bản GNU chỉ để dev; NSIS chưa chạy |
 | Crash safety | test giả lập kill -9 | mới dựa trên transaction/WAL |
 | `cargo audit`/CI | cấu hình CI | chưa quét lỗ hổng định kỳ |
@@ -154,9 +178,9 @@ cargo test -p xu-backup --features plain
 
 1. **Mẫu dữ liệu thật đã che** — hướng dẫn chi tiết và mẫu điền:
    [`docs/data-samples/README.md`](data-samples/README.md). Cần:
-   - 20–30 file `.eml` gốc mỗi ngân hàng (MB, Techcombank) — còn header + HTML,
-     không forward/chụp màn hình,
-   - 1–2 file sao kê gốc `.csv`/`.xlsx`/`.pdf` mỗi ngân hàng,
+   - 1–2 file sao kê gốc `.csv`/`.xlsx`/`.pdf` mỗi ngân hàng (tải từ Internet
+     Banking, không chia sẻ mật khẩu),
+   - 20–30 file `.eml` **chỉ khi** ngân hàng thực sự gửi email giao dịch,
    - MoMo: sao kê PDF/Excel, export từ MoMo Business, hoặc email biên lai/ảnh
      chụp toàn bộ lịch sử,
    - bảng map thẻ ↔ tài khoản theo
@@ -166,8 +190,9 @@ cargo test -p xu-backup --features plain
 
    Không còn chặn việc phát triển UI: frontend đã chốt SvelteKit và khung UI đã
    chạy bằng GNU (xem §2.4).
-3. **Nếu muốn OCR**: ảnh mẫu hóa đơn (chụp điện thoại + scan PDF) kèm JSON
-   trường mong đợi, và chọn engine chạy nội bộ (không gửi ảnh lên cloud).
+3. **OCR (không còn chặn code)**: cài gói OCR tiếng Việt để đọc dấu tốt hơn và
+   duyệt lại `docs/data-samples/ocr-labels.template.csv`; engine đã chạy, không
+   gửi ảnh lên cloud.
 
 ### Nên có
 
@@ -179,7 +204,9 @@ cargo test -p xu-backup --features plain
 
 | Rủi ro | Mức | Giảm thiểu |
 | --- | --- | --- |
-| Định dạng email thật khác giả thuyết | cao | template TOML sửa được không cần build lại; dry-run trước |
+| Ngân hàng không gửi email/SMS miễn phí, sao kê trễ | cao | nhập từ file sao kê tự tải + OCR ảnh thông báo + nhập tay; đo thời gian nhập/tháng so với ngưỡng 30 phút |
+| Định dạng email/sao kê thật khác giả thuyết | cao | template TOML sửa được không cần build lại; dry-run trước |
+| OCR tiếng Việt sai dấu/số tiền | trung bình | không tự lưu, luôn hiện văn bản thô; cài gói OCR tiếng Việt; cân nhắc Tesseract sau |
 | Khóa DB nằm cạnh DB | trung bình | DPAPI/Credential Manager ở giai đoạn 2 (đã ghi threat model) |
 | Quên mật khẩu backup | trung bình | cảnh báo rõ; cân nhắc recovery key |
 | Dedup bỏ sót/gộp sai | trung bình | pending + flag + unmerge; không tự xóa |
@@ -189,13 +216,17 @@ cargo test -p xu-backup --features plain
 
 ## 6. Đề xuất thứ tự tiếp theo
 
-1. Nhận mẫu → chỉnh `packs/vn/*` → đánh dấu `verified` cho từng nguồn.
-2. Hoàn thiện UI trên khung đã có: bấm thử import sao kê + backup qua hộp thoại,
-   icon thật, hiển thị danh mục/ngân sách. Thêm luật tự gợi ý cá nhân/doanh
-   nghiệp theo merchant (chỉ gợi ý, không tự gán).
+1. Nhận sao kê + bảng map thẻ → chỉnh `packs/vn/*` → dry-run trên mẫu thật →
+   đánh dấu `verified` cho từng nguồn.
+2. Hoàn thiện UI trên khung đã có: bấm thử hộp thoại chọn ảnh cho OCR, import
+   sao kê + backup qua hộp thoại, hiển thị danh mục/ngân sách. Thêm luật tự gợi
+   ý cá nhân/doanh nghiệp theo merchant (chỉ gợi ý, không tự gán).
 3. Cài MSVC + WebView2 → build `xu-cli` và `xu-windows` bản release, đóng gói NSIS.
-4. IMAP chỉ đọc theo allowlist sender, token trong Credential Manager.
-5. Excel/PDF, MoMo, ngân sách, định kỳ (giai đoạn 3).
+4. Cài gói OCR tiếng Việt, duyệt nhãn 10 ảnh, đo lại độ chính xác; nếu chưa đủ
+   mới đổi backend sang Tesseract/PaddleOCR.
+5. Cầu nối thông báo điện thoại (Android notification / iOS Shortcut) chỉ khi có
+   thiết bị thứ hai; không lưu credentials ngân hàng.
+6. Excel/PDF, MoMo, ngân sách, định kỳ (giai đoạn 3).
 
 ## Phụ lục — môi trường đã kiểm chứng
 

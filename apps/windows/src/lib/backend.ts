@@ -9,6 +9,7 @@ import type {
   CategoryDto,
   ImportPreviewDto,
   ImportReportDto,
+  ReceiptFieldsDto,
   StatusDto,
   SummaryDto,
   TxnDto,
@@ -161,6 +162,10 @@ export async function createBackup(input: {
   password: string;
 }): Promise<BackupInfoDto> {
   return call<BackupInfoDto>('create_backup', input);
+}
+
+export async function readReceipt(path: string): Promise<ReceiptFieldsDto> {
+  return call<ReceiptFieldsDto>('read_receipt', { path });
 }
 
 export async function pickFile(

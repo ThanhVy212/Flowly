@@ -5,7 +5,13 @@ chứng trên dữ liệu thật. **Không commit dữ liệu thật.** Thư m�
 `docs/data-samples/inbox/` đã được `.gitignore` chặn; để file ở đó (hoặc gửi
 đường dẫn) là đủ.
 
-## 1. Email ngân hàng (20–30 email mỗi ngân hàng)
+## 1. Email ngân hàng (chỉ khi ngân hàng có gửi email)
+
+> **Đã xác minh:** ngân hàng hiện tại **không gửi email biến động số dư** — chỉ
+> có SMS (tốn phí) và thông báo trong app. Vì vậy **bỏ qua mục này** nếu không có
+> email; dùng **sao kê tải từ Internet Banking** (mục 2) và **ảnh thông báo/hóa
+> đơn** (mục 5). Mẫu email vẫn hữu ích nếu sau này đổi ngân hàng hoặc bật được
+> email giao dịch.
 
 ### Định dạng ưu tiên: file `.eml` gốc
 
@@ -91,7 +97,8 @@ app và tài khoản, chọn một trong các cách sau (cách nào cũng dùng 
    **Xuất Excel/CSV**.
 4. Nếu không lấy được file: **forward email biên lai MoMo** (giữ nguyên, không
    forward dạng văn bản) hoặc chụp **toàn bộ màn hình lịch sử** (không cắt dòng,
-   không che mất số tiền/ngày).
+   không che mất số tiền/ngày). Ảnh chụp sẽ được OCR để gợi ý, nhưng luôn phải
+   sửa tay vì độ chính xác phụ thuộc gói OCR tiếng Việt.
 
 Cần thấy rõ: ngày giờ, số tiền, chiều thu/chi, nội dung, người nhận/người gửi,
 mã giao dịch, phí (nếu có). Nếu có cả chuyển tiền nội bộ giữa ví và ngân hàng
@@ -129,34 +136,35 @@ MoMo,ewallet,MoMo,,MB Bank,MB Bank,MoMo,yes,Nạp/rút hiện trong sao kê MB
 
 ## 5. Ảnh hóa đơn cho OCR
 
-Đã nhận 10 ảnh trong `train_data/ocr_bill/` (thư mục đã bị `.gitignore` chặn).
-Các dạng đã thấy: Bách Hóa Xanh (3), NANA Shop (2, nghi trùng), Gò Coffee, Korea
-Mini Mart, MOTA Cafe, KEKO Việt Nam, 2 biên lai bán quần áo (một ảnh bị cắt mất
-tên/ngày).
+10 ảnh đã được chuyển vào **`packs/vn/tests/real/ocr_bill/`** — thư mục này đã bị
+`.gitignore` chặn (`packs/vn/tests/real/`), không lọt vào git. Các dạng đã thấy:
+Bách Hóa Xanh (3), NANA Shop (2, nghi trùng), Gò Coffee, Korea Mini Mart, MOTA
+Cafe, KEKO Việt Nam, 2 biên lai bán quần áo (một ảnh bị cắt mất tên/ngày).
 
-Tôi đã đọc và điền sẵn nhãn vào
-[`ocr-labels.template.csv`](ocr-labels.template.csv): `file`, `seller`, `date`,
-`invoice_number`, `total_vnd`, `vat_vnd`, `paid_vnd`, `notes`. **Hãy mở file này
-kiểm tra/sửa** — đó chính là "đáp án" để đo OCR đúng bao nhiêu %. Không cần nhập
-từng món; app chỉ cần người bán, ngày, tổng tiền, VAT, số hóa đơn để điền sẵn
-form.
+Nhãn đối chiếu nằm ở [`ocr-labels.template.csv`](ocr-labels.template.csv):
+`file`, `seller`, `date`, `invoice_number`, `total_vnd`, `vat_vnd`, `paid_vnd`,
+`notes`. **Hãy mở file này kiểm tra/sửa** — đó chính là "đáp án" để đo OCR đúng
+bao nhiêu %. Không cần nhập từng món; app chỉ cần người bán, ngày, tổng tiền,
+VAT, số hóa đơn để điền sẵn form.
 
-Cần bạn quyết định engine chạy nội bộ:
+Engine đã chốt: **`Windows.Media.Ocr`** (offline, có sẵn trong Windows 10/11,
+không tải model, không gửi ảnh lên mạng) — xem
+[`crates/xu-ocr`](../../crates/xu-ocr). Máy này mới có `en-US` nên dấu tiếng Việt
+bị méo; **cài thêm gói OCR tiếng Việt** trong Settings → Time & Language →
+Language & region → Tiếng Việt → Optional features → OCR. Đo trên 10 ảnh với
+`en-US`: ngày 5/10, tổng tiền 5/10, người bán 10/10, VAT 1/10. Nếu sau khi cài
+gói tiếng Việt vẫn chưa đủ, mới cân nhắc đổi backend sang Tesseract/PaddleOCR
+(parser giữ nguyên).
 
-- **Tesseract + traineddata tiếng Việt**: nhẹ (~15–30 MB), dễ đóng gói, đọc ảnh
-  chụp nghiêng/kém còn yếu; hợp nếu chấp nhận sửa tay.
-- **PaddleOCR (PP-OCRv4/v5)**: nặng hơn (~100–300 MB), chính xác hơn với bảng
-  biểu/tiếng Việt, cần ONNX Runtime; hợp nếu muốn ít sửa tay.
-- **Windows.Media.Ocr**: có sẵn trên Windows 10/11, không thêm dung lượng nhưng
-  tiếng Việt tùy gói ngôn ngữ và không đọc được bảng phức tạp.
-
-Đề xuất: bắt đầu Tesseract cho trường tổng/ngày/người bán, luôn cho người dùng
-xem lại trước khi lưu; nếu độ chính xác thấp mới chuyển PaddleOCR.
+UI: màn **Nhập tay** → nút **Đọc hóa đơn từ ảnh**; CLI: `xu ocr <ảnh> [--json]
+[--text]`. Luôn hiện văn bản OCR thô để đối chiếu trước khi lưu.
 
 ## 6. Sau khi bạn để file
 
 Tôi sẽ:
 
+0. **OCR**: cài gói OCR tiếng Việt, duyệt lại nhãn 10 ảnh, đo độ chính xác; chỉ
+   đổi backend nếu vẫn chưa đủ.
 1. Đọc từng mẫu, ghi lại **cấu trúc thật** (header, nhãn, định dạng số/ngày).
 2. Sửa template trong `packs/vn/`, thêm test bằng chính mẫu đã che.
 3. Chạy dry-run trên toàn bộ mẫu, đối chiếu số dòng/số tiền, chỉ đánh dấu

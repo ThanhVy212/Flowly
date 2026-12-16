@@ -17,7 +17,7 @@ note: tên app là: Flowly và logo check file logo ![alt text](<Generated icon-
 | Nguồn dữ liệu được ghi "đã xác nhận" khi chưa có mẫu       | Đổi thành **giả thuyết cần xác minh**; Giai đoạn 0 có checklist và ngưỡng go/no-go |
 | Không có thiết kế backup                                   | Backup mã hóa + restore + test roundtrip là tiêu chí xong của Giai đoạn 2.5        |
 
-**Kết luận của v3:** sản phẩm thực tế là **ứng dụng Windows quản lý chi tiêu cá nhân, tự động một phần qua email MB, nhập sao kê Techcombank/ACB và lịch sử MoMo**. Sync và iOS là giai đoạn sau, chỉ bắt đầu khi có thiết bị thứ hai hoặc có Mac.
+**Kết luận của v3:** sản phẩm thực tế là **ứng dụng Windows quản lý chi tiêu cá nhân, nhập sao kê tải từ Internet Banking, OCR ảnh thông báo/hóa đơn, và nhập lịch sử MoMo**. Sync và iOS là giai đoạn sau, chỉ bắt đầu khi có thiết bị thứ hai hoặc có Mac.
 
 ---
 
@@ -28,12 +28,12 @@ note: tên app là: Flowly và logo check file logo ![alt text](<Generated icon-
 Một app local-first trên Windows để:
 
 1. Quản lý ví, giao dịch, danh mục, ngân sách, mục tiêu, nợ cá nhân.
-2. Tự động nhận giao dịch từ email MB (khi nguồn này được xác minh).
+2. Nhập giao dịch từ sao kê tải về và OCR ảnh thông báo/hóa đơn — **không đăng nhập ngân hàng trong app**.
 3. Nhập sao kê Techcombank/ACB và lịch sử MoMo theo lô, có kiểm tra trùng và undo.
-4. Đối soát số dư với sao kê hoặc số dư trong email.
+4. Đối soát số dư với sao kê.
 5. Không mất dữ liệu: backup mã hóa, restore đã được test.
 
-**Không phải mục tiêu trong 12 tháng đầu:** realtime mọi ngân hàng, sync đa thiết bị, iOS, OCR hóa đơn, báo cáo PDF.
+**Không phải mục tiêu trong 12 tháng đầu:** realtime mọi ngân hàng, đăng nhập/scrape ngân hàng, sync đa thiết bị, iOS, báo cáo PDF.
 
 ### 1.2 Nguyên tắc thiết kế
 
@@ -705,14 +705,18 @@ Thứ tự và quy tắc:
 
 ### 4.1 Nguồn thực tế
 
-> Đây là **giả thuyết** cho đến khi Giai đoạn 0 thu đủ mẫu. Không khóa kiến trúc vào bảng này.
+> Đã xác minh 2026-12-16: ngân hàng hiện tại **không gửi email biến động số dư**;
+> chỉ có SMS (tốn phí) và thông báo trong app. Vì vậy nguồn chính là **sao kê tải
+> từ Internet Banking** và **ảnh thông báo/hóa đơn**. Không đăng nhập ngân hàng
+> trong app, không lưu mật khẩu/OTP (D21).
 
 | Nguồn       | Cách bắt                                      | Độ phủ dự kiến                   | Trạng thái                        |
 | ----------- | --------------------------------------------- | -------------------------------- | --------------------------------- |
-| MB          | Email giao dịch → IMAP                        | Gần realtime, một phần giao dịch | Cần xác minh mẫu/định dạng/độ trễ |
+| MB          | Sao kê tải từ Internet Banking (CSV/XLSX/PDF) | Trễ theo kỳ sao kê               | Cần 1–2 file thật để làm parser   |
+| MB (lẻ)     | Ảnh thông báo app → OCR                       | Giao dịch lẻ, cần sửa tay        | Engine OCR đã chạy                |
 | Techcombank | Sao kê định kỳ                                | Trễ theo sao kê                  | Cần xác minh CSV/Excel/PDF        |
 | ACB         | Sao kê định kỳ                                | Trễ theo sao kê                  | Cần xác minh CSV/Excel/PDF        |
-| MoMo        | Xuất lịch sử theo lô                          | Trễ, thủ công                    | Cần xác minh định dạng            |
+| MoMo        | Sao kê/export theo lô, ảnh lịch sử → OCR      | Trễ, thủ công                    | Cần xác minh định dạng            |
 | Apple Pay   | Không có nguồn riêng; nhãn trên giao dịch thẻ | Theo tài khoản gốc               | Cần map thẻ                       |
 | VNPay       | Không có nguồn riêng; nhãn theo nội dung      | Theo tài khoản gốc               | Cần map tài khoản                 |
 | Shortcuts   | App Intent trên iOS                           | Chưa dùng                        | Chỉ khi có Mac                    |
@@ -755,7 +759,8 @@ Thứ tự và quy tắc:
 
 - Nhập file xuất lịch sử; map vào tài khoản ví MoMo.
 - Giao dịch nạp/rút MoMo khớp với chuyển khoản ngân hàng → gợi ý `transfer_group`.
-- Nếu file là PDF/ảnh, xử lý như import thủ công; không hứa OCR ở MVP.
+- Nếu file là PDF/ảnh, xử lý như import thủ công; ảnh chụp lịch sử có thể OCR
+  để gợi ý nhưng luôn phải sửa tay (độ chính xác phụ thuộc gói OCR tiếng Việt).
 
 ### 4.6 Apple Pay/VNPay
 
@@ -975,7 +980,8 @@ Không triển khai sync khi chỉ có một máy Windows. Khi có iPhone/Mac/PC
 
 | Rủi ro                                    | Xác suất      | Hệ quả               | Giảm thiểu                                          |
 | ----------------------------------------- | ------------- | -------------------- | --------------------------------------------------- |
-| MB email không đủ phủ hoặc không có số dư | 40–50%        | Giá trị tự động giảm | Xác minh mẫu sớm; dự phòng sao kê                   |
+| Ngân hàng không có email giao dịch     | 100% hiện tại | Giá trị tự động giảm | Sao kê tải về + OCR ảnh thông báo + nhập tay; đo thời gian/tháng |
+| Đăng nhập ngân hàng trong app (bị ép)  | —             | Rủi ro bảo mật/pháp lý | **Không làm** (D21): không lưu credentials, không scrape |
 | Sao kê TCB/ACB chỉ có PDF                 | 40–50%        | Chặn import MVP      | Kiểm tra Phase 0; manual CSV hoặc PDF parser        |
 | MoMo export là PDF/ảnh                    | 30–40%        | Nhập tay nhiều       | Kiểm tra mẫu; chấp nhận nhập tay                    |
 | Email OAuth/IMAP khó                      | 30–40%        | Trễ Phase 2          | App password trước; OAuth sau; spike 2 ngày         |

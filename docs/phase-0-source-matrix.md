@@ -1,15 +1,18 @@
 # Phase 0 — Source matrix (nguồn dữ liệu)
 
-Cập nhật: 2026-12-12. Cột "trạng thái" chỉ có hai giá trị: **đã xác minh bằng
-mẫu thật** hoặc **giả thuyết**. Hiện **chưa có mẫu thật nào**, nên mọi parser
-ngân hàng đều là giả thuyết (plan-v3 §4.1, §11.2).
+Cập nhật: 2026-12-16. Cột "trạng thái" chỉ có hai giá trị: **đã xác minh bằng
+mẫu thật** hoặc **giả thuyết**. Đã xác minh: ngân hàng hiện tại **không gửi email
+biến động số dư** (chỉ SMS và thông báo trong app), nên nguồn chính là sao kê tải
+về + OCR ảnh thông báo/hóa đơn. Không đăng nhập ngân hàng trong app (D21).
 
 ## 1. Bảng nguồn
 
 | Nguồn | Cách lấy | Định dạng | Trường cần | Độ trễ | Độ phủ | Nhập tay/tháng (ước tính) | Trạng thái | Mẫu cần |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| MB Bank — email giao dịch | IMAP + app password (Gmail/Outlook) | email HTML/text | số tiền, chiều, thời điểm, số dư, nội dung, mã GD, 4 số cuối | phút–giờ | chưa rõ (có thể không có email cho mọi GD) | 0–20 | **giả thuyết** | 20–30 email thật đã che |
-| Techcombank — email | như trên | email | như trên | phút–giờ | chưa rõ | 0–20 | **giả thuyết** | 20–30 email đã che |
+| MB Bank — email giao dịch | IMAP + app password | email HTML/text | số tiền, chiều, thời điểm, số dư, nội dung, mã GD | — | **không có email** | — | **không khả dụng** (xác minh 2026-12-16) | — (bỏ qua) |
+| MB — ảnh thông báo app | Chụp màn hình thông báo/lịch sử → OCR | PNG/JPG | số tiền, thời điểm, nội dung, số dư | theo lúc chụp | giao dịch lẻ | 5–10 phút/lần | **đã có engine**, chưa đo trên thông báo | 5–10 ảnh thật đã che |
+| Hóa đơn giấy/ảnh | Chụp/scan → OCR | JPG/PNG/WebP | người bán, ngày, tổng, VAT, số HĐ | tức thời | chi phí có hóa đơn | 2–5 phút/lần | **đã đo 10 ảnh** (ngày 5/10, tổng 5/10) | duyệt nhãn + gói OCR tiếng Việt |
+| Techcombank — email | như trên | email | như trên | phút–giờ | chưa rõ | 0–20 | **giả thuyết** | 20–30 email đã che (nếu có) |
 | Techcombank — sao kê | Xuất CSV/Excel từ internet banking | CSV (Excel: **chưa hỗ trợ**) | ngày, diễn giải, số tiền/debit-credit, số dư, mã GD | theo kỳ sao kê | đầy đủ nếu xuất đúng kỳ | 20–60 phút/lần | **giả thuyết** | 1 file CSV thật (đã che) + tên cột |
 | ACB — sao kê | Xuất CSV | CSV | như trên | theo kỳ | đầy đủ nếu xuất đúng kỳ | 20–60 phút/lần | **giả thuyết** (chỉ có file synthetic) | 1 file CSV thật (đã che) |
 | MoMo — lịch sử | Xuất lịch sử từ app | CSV/Excel/PDF (**chưa hỗ trợ**) | thời điểm, số tiền, mô tả, mã GD, phí | theo lần xuất | đầy đủ | 15–30 phút/lần | **chưa bắt đầu** | 1 file export thật (đã che) |
