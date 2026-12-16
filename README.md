@@ -137,8 +137,9 @@ hóa đơn từ ảnh** ở màn Nhập tay điền người bán, ngày, tổng
 VAT; luôn hiện văn bản OCR thô để đối chiếu trước khi lưu. Đo trên 10 ảnh thật:
 ngày 5/10, tổng tiền 5/10, người bán 10/10 (một số tên bị méo do OCR). Muốn đọc
 dấu tốt hơn, cài **Tiếng Việt + gói OCR** trong Settings → Time & Language →
-Language & region; nếu chưa có, engine tự dùng `en-US` và cảnh báo. Hộp thoại
-chọn ảnh native **chưa bấm thử** trên máy này.
+Language & region; nếu chưa có, engine tự dùng `en-US` và cảnh báo. Đã bấm thử
+hộp thoại chọn ảnh native trên máy: chọn ảnh GÒ COFFEE → điền −334.000 ₫,
+01/02/2022 + văn bản thô (hộp thoại **lưu** file vẫn chưa bấm thử).
 
 Lưu ý khi build bằng GNU: `src-tauri/Cargo.toml` dùng `crate-type = ["rlib"]`
 (không `cdylib`) vì MinGW chặn DLL quá 65.535 export

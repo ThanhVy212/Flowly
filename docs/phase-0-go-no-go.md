@@ -118,8 +118,10 @@ cargo test -p xu-ocr
 - **Ô ngày dd/mm/yyyy**: `DateField.svelte` phủ một `<input type="date">` trong
   suốt lên trên phần hiển thị `dd/mm/yyyy`, nên vẫn dùng lịch native của Windows
   nhưng không còn hiện `MM/DD/YYYY`. Ngày trong bảng cũng đổi sang `dd/mm/yyyy`.
-- **Chưa test**: hộp thoại chọn file/lưu file của Windows (đã nhập đường dẫn
-  thẳng vào ô để test); bấm thử bằng tay sẽ kiểm tra nốt phần này.
+- **Hộp thoại file**: đã bấm thử hộp thoại **chọn ảnh** native (OCR) trên cửa sổ
+  thật — chọn file xong app nhận đúng đường dẫn. Hộp thoại **lưu** file (backup,
+  CSV) và hộp thoại **chọn CSV** sao kê vẫn chưa bấm thử bằng tay (đã test bằng
+  cách nhập đường dẫn thẳng vào ô).
 - **Giới hạn đã biết**: hộp thoại file là của Windows/WebView2 nên theo theme hệ
   điều hành, **không** theo theme app; không sửa được từ phía app.
 - **Chưa làm**: build release/NSIS, icon thật, DPAPI cho khóa.
@@ -152,8 +154,10 @@ cargo test -p xu-ocr
   Ảnh mờ/cắt mất dòng tổng hoặc nghiêng nhiều bị bỏ trống thay vì đoán bừa; UI
   luôn cho sửa và hiện văn bản thô.
 - UI: nút **Đọc hóa đơn từ ảnh** trong màn Nhập tay (chọn ảnh → điền người bán,
-  ngày, số tiền âm, số hóa đơn, VAT → xem lại → lưu). Phần hộp thoại chọn ảnh
-  native chưa bấm thử bằng tay.
+  ngày, số tiền âm, số hóa đơn, VAT → xem lại → lưu). Đã bấm thử bằng tay trên
+  cửa sổ thật: chọn ảnh GÒ COFFEE qua hộp thoại native → form điền −334.000 ₫,
+  01/02/2022, nội dung `GO coeec`, hiện cảnh báo `en-US` + văn bản OCR thô. Hộp
+  thoại **lưu** file (backup/CSV) vẫn chưa bấm thử.
 - Dữ liệu: ảnh ở `packs/vn/tests/real/ocr_bill/` (gitignore); nhãn ở
   `docs/data-samples/ocr-labels.template.csv`; test `tests/ocr_local.rs` tự bỏ
   qua khi không có ảnh.
@@ -166,7 +170,7 @@ cargo test -p xu-ocr
 | MoMo | 1 file export thật + định dạng | chưa có parser |
 | Excel/PDF sao kê | mẫu thật + thư viện | hiện chỉ CSV |
 | IMAP/OAuth (tuỳ chọn) | tài khoản email + quyết định lưu token | không còn bắt buộc cho MVP |
-| UI: hộp thoại chọn file | thao tác tay trên hộp thoại Windows | import/backup/OCR đã chạy khi nhập đường dẫn trực tiếp |
+| UI: hộp thoại lưu/chọn file | thao tác tay trên hộp thoại Windows | chọn ảnh OCR đã bấm thử; lưu backup/CSV và chọn CSV còn dùng đường dẫn nhập tay |
 | OCR tiếng Việt chính xác cao | gói OCR tiếng Việt của Windows + nhãn đã duyệt | hiện dùng `en-US` nên mất dấu; ngày/tổng vẫn đọc được 5/10 |
 | Build phát hành | MSVC + ký số (tùy chọn) | bản GNU chỉ để dev; NSIS chưa chạy |
 | Crash safety | test giả lập kill -9 | mới dựa trên transaction/WAL |
@@ -218,9 +222,9 @@ cargo test -p xu-ocr
 
 1. Nhận sao kê + bảng map thẻ → chỉnh `packs/vn/*` → dry-run trên mẫu thật →
    đánh dấu `verified` cho từng nguồn.
-2. Hoàn thiện UI trên khung đã có: bấm thử hộp thoại chọn ảnh cho OCR, import
-   sao kê + backup qua hộp thoại, hiển thị danh mục/ngân sách. Thêm luật tự gợi
-   ý cá nhân/doanh nghiệp theo merchant (chỉ gợi ý, không tự gán).
+2. Hoàn thiện UI trên khung đã có: bấm thử hộp thoại **lưu** backup/CSV và chọn
+   CSV sao kê (chọn ảnh OCR đã bấm thử), hiển thị danh mục/ngân sách. Thêm luật
+   tự gợi ý cá nhân/doanh nghiệp theo merchant (chỉ gợi ý, không tự gán).
 3. Cài MSVC + WebView2 → build `xu-cli` và `xu-windows` bản release, đóng gói NSIS.
 4. Cài gói OCR tiếng Việt, duyệt nhãn 10 ảnh, đo lại độ chính xác; nếu chưa đủ
    mới đổi backend sang Tesseract/PaddleOCR.

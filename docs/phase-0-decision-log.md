@@ -233,8 +233,9 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   `Số :` tách khỏi số hóa đơn.
 - Đo trên 10 ảnh thật (gói `en-US`): ngày 5/10, tổng tiền 5/10, người bán 10/10,
   VAT 1/10. Không tự lưu: UI luôn hiện văn bản OCR thô và cảnh báo để người dùng
-  sửa. Cài gói OCR tiếng Việt sẽ cải thiện dấu; nếu vẫn chưa đủ, cân nhắc
-  Tesseract/PaddleOCR sau (đổi backend, giữ nguyên parser).
+  sửa. Đã bấm thử trên cửa sổ thật: hộp thoại chọn ảnh native → ảnh GÒ COFFEE
+  điền −334.000 ₫, 01/02/2022. Cài gói OCR tiếng Việt sẽ cải thiện dấu; nếu vẫn
+  chưa đủ, cân nhắc Tesseract/PaddleOCR sau (đổi backend, giữ nguyên parser).
 - Ảnh thật nằm ở `packs/vn/tests/real/ocr_bill/` và **đã gitignore**; nhãn đối
   chiếu ở `docs/data-samples/ocr-labels.template.csv` (cũng không chứa ảnh).
 
