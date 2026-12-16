@@ -193,9 +193,9 @@ xu --db D:\xu\xu-new.db backup restore D:\xu\backup-2026-12-12.xubk --yes
 Chi tiết định dạng, cách che dữ liệu và ví dụ:
 [`docs/data-samples/README.md`](docs/data-samples/README.md). Tóm tắt:
 
-- **Email ngân hàng**: 20–30 file `.eml` gốc mỗi ngân hàng (Outlook Save As, Gmail
-  Show original → Download Original), còn header và body HTML; không forward,
-  không chụp màn hình. Đủ loại ghi nợ/ghi có/thẻ/lỗi/hủy/ngoại tệ.
+- **Email ngân hàng**: 20–30 file `.eml` gốc mỗi ngân hàng (Gmail: Show original
+  → Download Original; Outlook: kéo ra thư mục để lấy `.msg`), còn header và body
+  HTML; không forward, không chụp màn hình. Đủ loại ghi nợ/ghi có/thẻ/lỗi/hủy/ngoại tệ.
 - **Sao kê**: file gốc `.csv`/`.xlsx`/`.pdf` tải từ Internet Banking, 1–2 kỳ mỗi
   ngân hàng; giữ nguyên cột và định dạng số/ngày.
 - **MoMo**: sao kê PDF/Excel (nếu app có), yêu cầu sao kê qua CSKH, export Excel

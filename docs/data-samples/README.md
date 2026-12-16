@@ -11,10 +11,11 @@ chứng trên dữ liệu thật. **Không commit dữ liệu thật.** Thư m�
 
 Cần **email gốc**, không phải ảnh chụp và không phải email forward.
 
-- **Outlook**: chọn email → File → Save As → `*.eml` (hoặc kéo email ra thư mục,
-  Outlook tạo file `.msg`; `.msg` dùng được nhưng `.eml` dễ đọc hơn).
+- **Outlook**: kéo email ra thư mục (Outlook tạo `.msg`) hoặc File → Save As →
+  `.msg`. `.msg` dùng được nhưng cần thư viện đọc thêm; `.eml` vẫn dễ nhất.
 - **Gmail**: mở email → dấu `⋮` → **Show original** → **Download Original**
   (file `.eml`).
+- **Thunderbird**: chuột phải → Save As → `.eml`.
 - **Webmail khác**: tìm "Download message / Save as .eml / Xuất email".
 
 File `.eml` phải còn **header** (`From`, `To`, `Date`, `Subject`,
