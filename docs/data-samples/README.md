@@ -1,0 +1,163 @@
+# Mẫu dữ liệu thật — cần gì và cấp dưới dạng nào
+
+Mục đích: thay các template "giả thuyết" trong `packs/vn/` bằng parser đã kiểm
+chứng trên dữ liệu thật. **Không commit dữ liệu thật.** Thư mục
+`docs/data-samples/inbox/` đã được `.gitignore` chặn; để file ở đó (hoặc gửi
+đường dẫn) là đủ.
+
+## 1. Email ngân hàng (20–30 email mỗi ngân hàng)
+
+### Định dạng ưu tiên: file `.eml` gốc
+
+Cần **email gốc**, không phải ảnh chụp và không phải email forward.
+
+- **Outlook**: chọn email → File → Save As → `*.eml` (hoặc kéo email ra thư mục,
+  Outlook tạo file `.msg`; `.msg` dùng được nhưng `.eml` dễ đọc hơn).
+- **Gmail**: mở email → dấu `⋮` → **Show original** → **Download Original**
+  (file `.eml`).
+- **Webmail khác**: tìm "Download message / Save as .eml / Xuất email".
+
+File `.eml` phải còn **header** (`From`, `To`, `Date`, `Subject`,
+`Message-ID`, `Content-Type`) và **body HTML/plain** như email gốc. Forward làm
+mất header và đổi định dạng → parser sẽ học sai.
+
+### Cần đủ các loại giao dịch, không chỉ 20 email giống nhau
+
+Với mỗi ngân hàng, cố gắng có:
+
+- báo nợ/ghi nợ (chi tiêu, chuyển đi, thanh toán hóa đơn),
+- báo có/ghi có (lương, hoàn tiền, nhận chuyển khoản),
+- giao dịch thẻ và giao dịch tài khoản (nếu email khác mẫu),
+- số tiền có/không có dấu âm, có/không có chữ `VND`, phân cách `.` và `,`,
+- giao dịch ngoại tệ (nếu có),
+- email lỗi/hủy giao dịch (nếu có) để parser không nhập nhầm,
+- 2–3 email có nội dung merchant lạ, nhiều dòng, có mã giao dịch.
+
+**Không cần**: email OTP, cảnh báo đăng nhập, khuyến mại — trừ khi bạn muốn
+parser bỏ qua chúng một cách chắc chắn.
+
+### Che thông tin nhạy cảm nhưng giữ nguyên "hình dạng"
+
+Đừng gõ lại email; sửa trực tiếp file `.eml` bằng find/replace:
+
+| Trường | Cách che | Giữ nguyên |
+| --- | --- | --- |
+| Tên người | `NGUYEN VAN A` | vị trí, chữ hoa/thường |
+| Số tài khoản/thẻ | đổi các số đầu, giữ 4 số cuối và **độ dài** (`0123456789` → `0000006789`) | số chữ số, dấu cách |
+| Số tiền | nhân/chia cùng một hệ số cho cả bộ mẫu | dấu `.`/`,`, `VND`, dấu âm |
+| Ngày giờ | dịch cùng một số ngày | định dạng ngày giờ |
+| Merchant | có thể đổi tên, giữ cấu trúc (`GRAB* RIDE`, `SHOPEEPAY`) | tiền tố, dấu `*` |
+| Email/điện thoại | `a@example.com`, `0900000000` | độ dài, domain dạng thật nếu cần |
+
+Giữ nguyên **cấu trúc HTML/bảng** của email; parser dựa vào nhãn như
+"Số tiền", "Nội dung", "Thời gian", "Số dư".
+
+### Đặt tên và vị trí
+
+```
+docs/data-samples/inbox/
+  mb/
+    mb-2026-12-05-no.eml
+    mb-2026-12-06-co.eml
+  techcombank/
+    tcb-2026-12-05-the.eml
+  acb/
+    ...
+```
+
+Tên file: `<ngân hàng>-<ngày>-<loại>.eml` là đủ; không cần đánh số thứ tự.
+
+## 2. Sao kê ngân hàng
+
+- Ưu tiên **file gốc** tải từ Internet Banking: `.csv`, `.xlsx`, hoặc `.pdf`.
+- Không chụp màn hình; không dán vào Excel rồi lưu lại (mất encoding/định dạng).
+- Nếu PDF có mật khẩu: gửi kèm mật khẩu hoặc bản đã bỏ mật khẩu.
+- Cần 1–2 kỳ sao kê mỗi ngân hàng, có cả tháng bình thường và tháng có phí/lãi.
+- Che tên/số tài khoản như mục 1, nhưng **giữ nguyên cột, tiêu đề cột, định dạng
+  số và ngày** — đó chính là thứ parser cần.
+
+## 3. MoMo — "export" cụ thể là gì?
+
+MoMo cá nhân **không có một nút xuất CSV chuẩn giống ngân hàng**; tùy phiên bản
+app và tài khoản, chọn một trong các cách sau (cách nào cũng dùng được):
+
+1. **Sao kê giao dịch** (nếu app có): mục Ví → Lịch sử giao dịch → biểu tượng
+   lọc/tùy chọn → "Sao kê" / "Yêu cầu sao kê"; thường nhận **PDF hoặc Excel qua
+   email**. Gửi file nhận được, không cần chuyển sang CSV.
+2. **Yêu cầu sao kê qua CSKH** (chat/hotline trong app): yêu cầu "sao kê giao
+   dịch ví MoMo từ ngày … đến ngày …", nhận PDF/Excel.
+3. **MoMo Business** (nếu bạn dùng ví doanh nghiệp): mục Báo cáo/Giao dịch →
+   **Xuất Excel/CSV**.
+4. Nếu không lấy được file: **forward email biên lai MoMo** (giữ nguyên, không
+   forward dạng văn bản) hoặc chụp **toàn bộ màn hình lịch sử** (không cắt dòng,
+   không che mất số tiền/ngày).
+
+Cần thấy rõ: ngày giờ, số tiền, chiều thu/chi, nội dung, người nhận/người gửi,
+mã giao dịch, phí (nếu có). Nếu có cả chuyển tiền nội bộ giữa ví và ngân hàng
+liên kết thì càng tốt — để parser đánh dấu là chuyển khoản, không tính là chi.
+
+## 4. Bảng map thẻ ↔ tài khoản
+
+Điền file [`card-map.template.csv`](card-map.template.csv) (mở bằng Excel hoặc
+Notepad). Mỗi **thẻ/ví** một dòng. Giải thích cột:
+
+| Cột | Ý nghĩa | Ví dụ |
+| --- | --- | --- |
+| `card_label` | Tên bạn muốn thấy trong app | `MB Visa credit` |
+| `instrument_type` | `credit-card`, `debit-card`, `prepaid`, `ewallet` | `credit-card` |
+| `issuer` | Ngân hàng/ví phát hành | `MB Bank` |
+| `last4` | 4 số cuối in trên thẻ/ví | `1234` |
+| `linked_account` | Tài khoản trong app mà thẻ này gắn với | `MB Bank` |
+| `settlement_account` | Tài khoản bị trừ tiền khi trả sao kê thẻ tín dụng | `MB Bank` |
+| `statement_source` | Nguồn sinh giao dịch | `email MB`, `CSV MB`, `PDF ACB`, `MoMo` |
+| `appears_in_bank_statement` | Giao dịch thẻ có xuất hiện lại trong sao kê tài khoản không? (`yes`/`no`/`sometimes`) | `no` |
+| `notes` | Ghi chú | `Thẻ phụ của vợ; sao kê ngày 15` |
+
+Điểm quan trọng nhất là **`appears_in_bank_statement`**: nếu giao dịch thẻ xuất
+hiện ở cả sao kê thẻ và sao kê tài khoản, parser phải gộp/không nhập trùng; nếu
+chỉ có ở một nguồn thì cần biết nguồn nào.
+
+Ví dụ tối thiểu:
+
+```csv
+card_label,instrument_type,issuer,last4,linked_account,settlement_account,statement_source,appears_in_bank_statement,notes
+MB Visa credit,credit-card,MB Bank,1234,MB Bank,MB Bank,email MB,no,Sao kê ngày 15
+ACB debit,debit-card,ACB,5678,ACB,ACB,CSV ACB,yes,Trừ trực tiếp tài khoản
+MoMo,ewallet,MoMo,,MB Bank,MB Bank,MoMo,yes,Nạp/rút hiện trong sao kê MB
+```
+
+## 5. Ảnh hóa đơn cho OCR
+
+Đã nhận 10 ảnh trong `train_data/ocr_bill/` (thư mục đã bị `.gitignore` chặn).
+Các dạng đã thấy: Bách Hóa Xanh (3), NANA Shop (2, nghi trùng), Gò Coffee, Korea
+Mini Mart, MOTA Cafe, KEKO Việt Nam, 2 biên lai bán quần áo (một ảnh bị cắt mất
+tên/ngày).
+
+Tôi đã đọc và điền sẵn nhãn vào
+[`ocr-labels.template.csv`](ocr-labels.template.csv): `file`, `seller`, `date`,
+`invoice_number`, `total_vnd`, `vat_vnd`, `paid_vnd`, `notes`. **Hãy mở file này
+kiểm tra/sửa** — đó chính là "đáp án" để đo OCR đúng bao nhiêu %. Không cần nhập
+từng món; app chỉ cần người bán, ngày, tổng tiền, VAT, số hóa đơn để điền sẵn
+form.
+
+Cần bạn quyết định engine chạy nội bộ:
+
+- **Tesseract + traineddata tiếng Việt**: nhẹ (~15–30 MB), dễ đóng gói, đọc ảnh
+  chụp nghiêng/kém còn yếu; hợp nếu chấp nhận sửa tay.
+- **PaddleOCR (PP-OCRv4/v5)**: nặng hơn (~100–300 MB), chính xác hơn với bảng
+  biểu/tiếng Việt, cần ONNX Runtime; hợp nếu muốn ít sửa tay.
+- **Windows.Media.Ocr**: có sẵn trên Windows 10/11, không thêm dung lượng nhưng
+  tiếng Việt tùy gói ngôn ngữ và không đọc được bảng phức tạp.
+
+Đề xuất: bắt đầu Tesseract cho trường tổng/ngày/người bán, luôn cho người dùng
+xem lại trước khi lưu; nếu độ chính xác thấp mới chuyển PaddleOCR.
+
+## 6. Sau khi bạn để file
+
+Tôi sẽ:
+
+1. Đọc từng mẫu, ghi lại **cấu trúc thật** (header, nhãn, định dạng số/ngày).
+2. Sửa template trong `packs/vn/`, thêm test bằng chính mẫu đã che.
+3. Chạy dry-run trên toàn bộ mẫu, đối chiếu số dòng/số tiền, chỉ đánh dấu
+   `verified` khi khớp.
+4. Không đưa file thật vào git; chỉ test fixture đã che hoặc dữ liệu synthetic.

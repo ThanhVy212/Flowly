@@ -1,0 +1,4 @@
+card_label,instrument_type,issuer,last4,linked_account,settlement_account,statement_source,appears_in_bank_statement,notes
+MB Visa credit,credit-card,MB Bank,1234,MB Bank,MB Bank,email MB,no,Sao ke ngay 15
+ACB debit,debit-card,ACB,5678,ACB,ACB,CSV ACB,yes,Tru truc tiep tai khoan
+MoMo,ewallet,MoMo,,MB Bank,MB Bank,MoMo,yes,Nap/rut hien trong sao ke MB

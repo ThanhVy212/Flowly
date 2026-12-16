@@ -13,6 +13,15 @@
 # Real samples must stay outside the repo (see packs/vn/README.md)
 packs/vn/tests/real/
 
+# Private data samples (see docs/data-samples/README.md)
+docs/data-samples/inbox/*
+!docs/data-samples/inbox/.gitkeep
+docs/data-samples/**/*.eml
+docs/data-samples/**/*.msg
+
+# User-provided training data (emails, bill images) — never committed
+train_data/
+
 # Local config / secrets
 .env
 .env.*

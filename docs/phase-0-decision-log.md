@@ -190,6 +190,17 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   `xu txn scope <id>`. UI: chọn loại khi nhập, đổi ở trang Chờ duyệt, trang
   **Báo cáo** có bảng năm + bảng tháng + nút xuất CSV.
 
+## D20. Tên hiển thị **Flowly**, mã nguồn vẫn `xu`
+
+- Logo gốc: [`docs/brand/flowly-logo.svg`](brand/flowly-logo.svg); bản app dùng ở
+  `apps/windows/static/flowly.svg`; icon Windows sinh lại bằng `tauri icon` vào
+  `apps/windows/src-tauri/icons/` (đã bỏ thư mục `android/`, `ios/` vì
+  Windows-first).
+- Tên hiển thị: `productName`, tiêu đề cửa sổ, sidebar, `<title>` đều là Flowly.
+- **Không đổi** tên crate `xu-*`, binary `xu`, identifier `app.xu.expense`,
+  `xu-theme` trong `localStorage`: đổi chỉ để đẹp sẽ phá CLI, đường dẫn DB và
+  migration hiện có, không đem lại lợi ích. Khi publish mới cân nhắc đổi.
+
 ## Quyết định còn mở
 
 

@@ -1,5 +1,7 @@
 # Flowly — quản lý chi tiêu cá nhân (Windows-first)
 
+<img src="docs/brand/flowly-logo.svg" alt="Flowly" width="72" align="left" />
+
 Flowly (tên kỹ thuật trong mã nguồn: **Xu**) là ứng dụng quản lý chi tiêu cá nhân
 cho người dùng Việt Nam: nhập giao dịch thủ công, nhập sao kê ngân hàng (CSV), đọc
 email/SMS giao dịch theo template, chống trùng giữa các nguồn, tách chi tiêu cá
@@ -186,6 +188,24 @@ xu --db D:\xu\xu-new.db backup restore D:\xu\backup-2026-12-12.xubk --yes
 
 `XU_DB` thay cho `--db`, `XU_DB_KEY` thay cho file khóa.
 
+## Dữ liệu mẫu cần cấp (để làm parser thật)
+
+Chi tiết định dạng, cách che dữ liệu và ví dụ:
+[`docs/data-samples/README.md`](docs/data-samples/README.md). Tóm tắt:
+
+- **Email ngân hàng**: 20–30 file `.eml` gốc mỗi ngân hàng (Outlook Save As, Gmail
+  Show original → Download Original), còn header và body HTML; không forward,
+  không chụp màn hình. Đủ loại ghi nợ/ghi có/thẻ/lỗi/hủy/ngoại tệ.
+- **Sao kê**: file gốc `.csv`/`.xlsx`/`.pdf` tải từ Internet Banking, 1–2 kỳ mỗi
+  ngân hàng; giữ nguyên cột và định dạng số/ngày.
+- **MoMo**: sao kê PDF/Excel (nếu app có), yêu cầu sao kê qua CSKH, export Excel
+  từ MoMo Business, hoặc email biên lai/ảnh chụp toàn bộ lịch sử.
+- **Map thẻ ↔ tài khoản**: điền
+  [`docs/data-samples/card-map.template.csv`](docs/data-samples/card-map.template.csv),
+  quan trọng nhất là cột `appears_in_bank_statement` để tránh nhập trùng.
+- Đặt file vào `docs/data-samples/inbox/` — thư mục này đã bị `.gitignore` chặn,
+  không lên git.
+
 ## Cấu trúc
 
 ```
@@ -220,6 +240,7 @@ Chi tiết: [`docs/threat-model.md`](docs/threat-model.md).
 - [`docs/schema.sql`](docs/schema.sql) — schema P0 đã freeze
 - [`docs/schema-v2.sql`](docs/schema-v2.sql) — migration 2: `scope` + trường kế toán
 - [`docs/phase-0-source-matrix.md`](docs/phase-0-source-matrix.md) — nguồn dữ liệu & mẫu cần
+- [`docs/data-samples/README.md`](docs/data-samples/README.md) — cách cấp email/sao kê/MoMo và map thẻ
 - [`docs/phase-0-decision-log.md`](docs/phase-0-decision-log.md) — quyết định kỹ thuật
 - [`docs/threat-model.md`](docs/threat-model.md)
 - [`docs/backup-format.md`](docs/backup-format.md) — đặc tả `.xubk`

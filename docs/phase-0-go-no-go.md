@@ -152,11 +152,15 @@ cargo test -p xu-backup --features plain
 
 ### Bắt buộc (chặn tiến độ)
 
-1. **Mẫu dữ liệu thật đã che** — theo `docs/phase-0-source-matrix.md` §3:
-   - 20–30 email MB Bank (và Techcombank nếu dùng),
-   - 1 file sao kê CSV mỗi ngân hàng (hoặc xác nhận chỉ dùng email),
-   - 1 file export MoMo nếu muốn nhập ví,
-   - bảng map thẻ/tài khoản: thẻ nào trừ vào tài khoản nào.
+1. **Mẫu dữ liệu thật đã che** — hướng dẫn chi tiết và mẫu điền:
+   [`docs/data-samples/README.md`](data-samples/README.md). Cần:
+   - 20–30 file `.eml` gốc mỗi ngân hàng (MB, Techcombank) — còn header + HTML,
+     không forward/chụp màn hình,
+   - 1–2 file sao kê gốc `.csv`/`.xlsx`/`.pdf` mỗi ngân hàng,
+   - MoMo: sao kê PDF/Excel, export từ MoMo Business, hoặc email biên lai/ảnh
+     chụp toàn bộ lịch sử,
+   - bảng map thẻ ↔ tài khoản theo
+     [`docs/data-samples/card-map.template.csv`](data-samples/card-map.template.csv).
 2. **Cài Visual Studio Build Tools 2022** + workload "Desktop development with
    C++" + WebView2 Runtime (cần quyền admin) để build phát hành bằng MSVC.
 
