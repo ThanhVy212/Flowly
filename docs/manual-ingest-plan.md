@@ -33,15 +33,19 @@ Cập nhật: 2026-12-16. Thay cho giả định "tự động đọc email MB" 
 - [x] Nhớ tài khoản dùng lần trước (localStorage).
 - [x] CLI: `xu parse-notification --text "..." [--json]`, `xu ocr <ảnh>`,
       `xu ocr --languages`.
+- [x] **Cảnh báo trùng mềm** khi lưu: cùng tài khoản + cùng số tiền + ngày ±1 +
+      nội dung giống/một bên trống → cảnh báo, bấm Lưu lần nữa mới lưu.
+- [x] **Gợi ý danh mục** theo lịch sử merchant (rời ô Nội dung → hiện danh mục
+      đã dùng lần trước; bấm để chọn, không tự gán).
+- [x] **Hoàn tác giao dịch vừa lưu** ngay màn Nhập tay (xoá mềm + điền lại form
+      để sửa).
+- [x] Hành vi "Lưu & nhập tiếp": sau khi lưu giữ tài khoản/ngày, xoá số tiền và
+      nội dung; nhớ tài khoản dùng lần trước.
+- [x] Sửa lỗi form: `addTransaction` luôn gửi `reimbursable` (trước đây lưu
+      giao dịch không phải doanh nghiệp bị Tauri báo thiếu key).
 
 Còn làm trong M1:
 
-- [ ] Gợi ý **trùng** ngay khi nhập: cùng tài khoản + số tiền + ngày ±1 + nội dung
-      giống → cảnh báo, không chặn.
-- [ ] Gợi ý danh mục theo lịch sử merchant (chỉ gợi ý, không tự gán).
-- [ ] Nút **Lưu & nhập tiếp** giữ tài khoản/ngày, xoá số tiền/nội dung (hiện đã
-      giữ tài khoản/ngày nhưng chưa có nút riêng).
-- [ ] Undo giao dịch vừa lưu từ chính màn Nhập tay.
 - [ ] Dán nhiều dòng (sao kê dạng text) → xem trước từng dòng rồi nhập hàng loạt.
 
 ## 3. M2 — Sao kê tải từ Internet Banking

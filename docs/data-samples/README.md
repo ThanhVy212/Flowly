@@ -149,15 +149,58 @@ VAT, số hóa đơn để điền sẵn form.
 
 Engine đã chốt: **`Windows.Media.Ocr`** (offline, có sẵn trong Windows 10/11,
 không tải model, không gửi ảnh lên mạng) — xem
-[`crates/xu-ocr`](../../crates/xu-ocr). Máy này mới có `en-US` nên dấu tiếng Việt
-bị méo; **cài thêm gói OCR tiếng Việt** trong Settings → Time & Language →
-Language & region → Tiếng Việt → Optional features → OCR. Đo trên 10 ảnh với
-`en-US`: ngày 5/10, tổng tiền 5/10, người bán 10/10, VAT 1/10. Nếu sau khi cài
-gói tiếng Việt vẫn chưa đủ, mới cân nhắc đổi backend sang Tesseract/PaddleOCR
-(parser giữ nguyên).
+[`crates/xu-ocr`](../../crates/xu-ocr). Máy này hiện có OCR `en-US` và
+`zh-Hans-CN`; tiếng Việt đã được thêm vào danh sách ngôn ngữ Windows nhưng
+**gói OCR tiếng Việt chưa cài** (`C:\Windows\OCR` chưa có `vi-vn`). Cách cài
+không cần đổi ngôn ngữ hiển thị: Settings → Time & Language → Language &
+region → **Add a language** → Tiếng Việt (bỏ chọn "Set as my display
+language") → Language options → Optional features → **OCR**; hoặc PowerShell
+admin: `Add-WindowsCapability -Online -Name Language.OCR~~~vi-VN~0.0.1.0`.
+Kiểm tra bằng `xu ocr --languages`. Đo trên 10 ảnh với `en-US`: ngày 5/10, tổng
+tiền 5/10, người bán 10/10, VAT 1/10. Nếu sau khi cài gói tiếng Việt vẫn chưa
+đủ, mới cân nhắc đổi backend sang Tesseract/PaddleOCR (parser giữ nguyên).
 
 UI: màn **Nhập tay** → nút **Đọc hóa đơn từ ảnh**; CLI: `xu ocr <ảnh> [--json]
 [--text]`. Luôn hiện văn bản OCR thô để đối chiếu trước khi lưu.
+
+### Cách duyệt nhãn (khoảng 5 phút)
+
+Mở `docs/data-samples/ocr-labels.template.csv` bằng **Notepad/VS Code** (lưu
+UTF-8) hoặc Excel (**Data → From Text/CSV** → chọn UTF-8, phân cách dấu phẩy —
+đừng mở đúp vì Excel có thể làm hỏng dấu). **Không đổi tên cột, không xoá
+dòng**; tên có dấu phẩy thì bọc trong `"..."` như cột `notes`; không chắc thì
+**để trống**, đừng đoán.
+
+| Cột | Điền gì |
+| --- | --- |
+| `file` | Tên file ảnh trong `packs/vn/tests/real/ocr_bill/` — giữ nguyên |
+| `seller` | Tên cửa hàng/công ty in trên bill; để trống nếu ảnh không có |
+| `date` | `yyyy-mm-dd` (bill thường in `dd/mm/yyyy`); trống nếu không thấy |
+| `invoice_number` | Số hóa đơn / số CT in trên bill |
+| `total_vnd` | Tổng cuối cùng phải trả (đã gồm VAT), số nguyên không dấu chấm |
+| `vat_vnd` | Tiền VAT in trên bill; trống nếu không có |
+| `paid_vnd` | Số tiền thực trả/khách đưa (khác `total_vnd` khi làm tròn/điểm/trả thẻ) |
+| `currency` | `VND` |
+| `notes` | Ghi chú của bạn (không bắt buộc) |
+
+Từng ảnh — mở ảnh trong thư mục trên và đối chiếu đúng các ô này:
+
+| File | Nhãn hiện tại | Cần kiểm tra kỹ |
+| --- | --- | --- |
+| `272797314-…-n.jpg` | GÒ COFFEE · 2022-02-01 · HD010222-0134 · 334.000 · VAT 167.000 | Ngày có phải **01/02/2022** (không phải 02/01); VAT 167.000 |
+| `5C42b1371ee6d0b889f7.jpg` | (trống tên) · 2022-04-11 · (trống số HĐ) · 1.710.000 | Ảnh có tên cửa hàng không; ngày 11/04/2022; tổng 1.710.000 |
+| `664282a69630bb74aaea90f4e898ac99.png` | KOREA MINI MART - ĐỨC ANH · 2019-03-08 · 19000003 · 40.000 | Tên, ngày, số HĐ, tổng |
+| `a3e5381a397cfddcf960600bc37c3567.png` | NANA SHOP - HÀNG XÁCH TAY · 2018-09-05 · 18000007 · 700.000 | Tên, ngày, số HĐ, tổng |
+| `images (1).jpg` | MOTA CAFE · 2018-11-17 · 111800005 · 85.000 | Tên, ngày, số HĐ, tổng |
+| `images (2).jpg` | giống hệt dòng NANA SHOP ở trên | Có phải **cùng một hóa đơn** chụp lại không — nếu có, ghi chú "trùng" (vẫn giữ dòng) |
+| `images (3).jpg` | (trống tên) · 2019-08-14 · 19010904 · 3.515.000 | Ảnh có tên cửa hàng không; ngày, số HĐ, tổng |
+| `images (4).jpg` | CÔNG TY TNHH CÔNG NGHỆ KEKO VIỆT NAM · 2022-07-11 · 22000007 · 6.479.000 | Dấu tên công ty, ngày, số HĐ, tổng |
+| `images.jpg` | BÁCH HÓA XANH · 2026-02-04 · (trống số HĐ) · 307.802 · trả 300.000 | Ngày 04/02/2026; tổng 307.802 vs đã trả 300.000; số CT nếu thấy |
+| `_119484119_bhx.jpg.webp` | BÁCH HÓA XANH · 2021-07-16 · 21070052990051966 · 187.954 · trả 187.500 | Số HĐ dài, tổng 187.954 vs đã trả 187.500 |
+
+Duyệt xong lưu file và báo tôi; tôi sẽ chạy `xu ocr` trên cả 10 ảnh, đối chiếu
+từng ô với nhãn và ghi lại tỷ lệ đúng (ngày / tổng tiền / người bán / VAT / số
+HĐ). Chỉ khi bạn xác nhận các dòng này mới coi là "đáp án" (`verified`).
 
 ## 6. Sau khi bạn để file
 

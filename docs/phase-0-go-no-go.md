@@ -181,6 +181,25 @@ cargo test -p xu-ocr
 - Giới hạn: tin nhắn quá khác chuẩn (nhiều số tiền, viết tắt lạ) có thể chọn sai
   số đầu tiên — vì vậy luôn cảnh báo và không tự lưu.
 
+### 2.8 Nhập tay: trùng, gợi ý danh mục, hoàn tác (đã chạy UI thật)
+
+- Lưu `-123.000` / `M1 TEST` lần 1 → "Đã lưu -123.000 ₫ — chờ duyệt" + dòng
+  "Vừa lưu … [Hoàn tác giao dịch vừa lưu]".
+- Nhập lại đúng y hệt, bấm Lưu → **chưa lưu**, hiện "Có thể trùng giao dịch đã
+  có: -123.000 ₫ ngày 17/12/2026 — M1 TEST (chờ duyệt). Bấm Lưu giao dịch lần
+  nữa nếu vẫn muốn lưu."; bấm lần 2 → lưu bình thường.
+- Bấm **Hoàn tác** → "Đã hoàn tác giao dịch … — form đã điền lại để sửa." và
+  form điền lại đủ trường.
+- Gõ nội dung `SUGGEST ME` (đã có giao dịch cũ cùng nội dung, danh mục
+  `Grab/Taxi`), rời ô → hiện "Gợi ý danh mục theo lịch sử: Grab/Taxi" dạng nút;
+  chưa chọn danh mục thì ô danh mục vẫn trống.
+- Sửa lỗi: `addTransaction` gửi `reimbursable: false` khi không phải doanh
+  nghiệp (trước đây Tauri từ chối "missing required key `reimbursable`").
+- OCR: ngôn ngữ `vi-VN` đã có trong danh sách ngôn ngữ Windows nhưng **gói OCR
+  tiếng Việt chưa cài** (`C:\Windows\OCR` chỉ có `en-us`, `zh-cn`;
+  `xu ocr --languages` chỉ trả `en-US`, `zh-Hans-CN`) — cần cài Optional
+  feature **OCR** của tiếng Việt rồi đo lại 10 ảnh.
+
 ## 3. Chưa chứng minh (và vì sao)
 
 | Việc | Thiếu gì | Ảnh hưởng |

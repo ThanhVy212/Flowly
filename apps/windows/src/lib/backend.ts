@@ -97,7 +97,7 @@ export async function addTransaction(input: {
   reimbursable?: boolean;
   confirm: boolean;
 }): Promise<TxnDto> {
-  return call<TxnDto>('add_transaction', input);
+  return call<TxnDto>('add_transaction', { ...input, reimbursable: input.reimbursable ?? false });
 }
 
 export async function confirmTransactions(ids: string[]): Promise<number> {

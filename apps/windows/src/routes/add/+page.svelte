@@ -1,8 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { addTransaction, isTauri, listAccounts, listCategories, parseNotification, pickFile, readReceipt } from '$lib/backend';
+  import {
+    addTransaction,
+    deleteTransaction,
+    isTauri,
+    listAccounts,
+    listCategories,
+    listTransactions,
+    parseNotification,
+    pickFile,
+    readReceipt
+  } from '$lib/backend';
   import DateField from '$lib/DateField.svelte';
-  import { formatMoney, todayIso } from '$lib/format';
+  import { formatDate, formatMoney, parseAmountMinor, todayIso } from '$lib/format';
   import { message } from '$lib/state.svelte';
   import type { AccountDto, CategoryDto } from '$lib/types';
 
@@ -33,6 +43,25 @@
   let pasteText = $state('');
   let pasteBusy = $state(false);
   let pasteWarnings = $state<string[]>([]);
+  let duplicateHint = $state<string | null>(null);
+  let duplicateSignature = $state('');
+  let categorySuggestion = $state<{ id: string; name: string } | null>(null);
+  let lastSaved = $state<{ id: string; label: string; snapshot: FormSnapshot } | null>(null);
+  let undoBusy = $state(false);
+
+  type FormSnapshot = {
+    accountId: string;
+    amount: string;
+    date: string;
+    note: string;
+    categoryId: string;
+    scope: ScopeValue;
+    businessParty: string;
+    invoiceNumber: string;
+    vat: string;
+    reimbursable: boolean;
+    status: 'pending' | 'confirmed';
+  };
 
   let visibleCategories = $derived(
     categories.filter((category) => {
@@ -48,6 +77,7 @@
 
   function pickScope(next: ScopeValue) {
     scope = next;
+    categorySuggestion = null;
     if (categoryId && !visibleCategories.some((category) => category.id === categoryId)) {
       categoryId = '';
     }
@@ -96,6 +126,48 @@
     }
     saving = true;
     try {
+      // Soft duplicate check (same account, same signed amount, date ±1 day,
+      // same note or one missing). Warns once; pressing save again proceeds.
+      const signature = [accountId, amount.trim(), date, note.trim().toLowerCase()].join('|');
+      if (duplicateSignature !== signature) {
+        const currency = accounts.find((account) => account.id === accountId)?.currency ?? 'VND';
+        const amountMinor = parseAmountMinor(amount, currency);
+        if (amountMinor !== null) {
+          const recent = await listTransactions(200);
+          const wantedNote = normalizeNote(note);
+          const match = recent.find((item) => {
+            if (item.accountId !== accountId || item.amountMinor !== amountMinor) return false;
+            const diff = Math.abs(
+              new Date(`${date}T00:00:00Z`).getTime() -
+                new Date(`${item.occurredDate}T00:00:00Z`).getTime()
+            );
+            if (Number.isNaN(diff) || diff > 86_400_000) return false;
+            const existingNote = normalizeNote(item.note ?? '');
+            return !existingNote || !wantedNote || existingNote === wantedNote;
+          });
+          if (match) {
+            duplicateHint =
+              `Có thể trùng giao dịch đã có: ${formatMoney(match.amountMinor, match.currency)}` +
+              ` ngày ${formatDate(match.occurredDate)}` +
+              `${match.note ? ` — ${match.note}` : ''} (${match.status === 'pending' ? 'chờ duyệt' : 'đã duyệt'}).`;
+            duplicateSignature = signature;
+            return;
+          }
+        }
+      }
+      const snapshot: FormSnapshot = {
+        accountId,
+        amount,
+        date,
+        note,
+        categoryId,
+        scope,
+        businessParty,
+        invoiceNumber,
+        vat,
+        reimbursable,
+        status
+      };
       const txn = await addTransaction({
         accountId,
         amount: amount.trim(),
@@ -117,6 +189,14 @@
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('xu-last-account', accountId);
       }
+      lastSaved = {
+        id: txn.id,
+        label: `${formatMoney(txn.amountMinor, txn.currency)} ngày ${formatDate(txn.occurredDate)}`,
+        snapshot
+      };
+      duplicateHint = null;
+      duplicateSignature = '';
+      categorySuggestion = null;
       amount = '';
       note = '';
       categoryId = '';
@@ -132,6 +212,64 @@
       error = message(err);
     } finally {
       saving = false;
+    }
+  }
+
+  async function undoLast() {
+    if (!lastSaved || undoBusy) return;
+    error = null;
+    notice = null;
+    undoBusy = true;
+    try {
+      const saved = lastSaved;
+      await deleteTransaction(saved.id);
+      const s = saved.snapshot;
+      accountId = s.accountId;
+      amount = s.amount;
+      date = s.date;
+      note = s.note;
+      categoryId = s.categoryId;
+      scope = s.scope;
+      businessParty = s.businessParty;
+      invoiceNumber = s.invoiceNumber;
+      vat = s.vat;
+      reimbursable = s.reimbursable;
+      status = s.status;
+      lastSaved = null;
+      duplicateHint = null;
+      duplicateSignature = '';
+      notice = `Đã hoàn tác giao dịch ${saved.label} — form đã điền lại để sửa.`;
+    } catch (err) {
+      error = message(err);
+    } finally {
+      undoBusy = false;
+    }
+  }
+
+  function normalizeNote(value: string): string {
+    return value.trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function applyCategorySuggestion() {
+    if (!categorySuggestion) return;
+    categoryId = categorySuggestion.id;
+    categorySuggestion = null;
+  }
+
+  async function suggestCategory() {
+    categorySuggestion = null;
+    if (!isTauri || categoryId || note.trim().length < 3) return;
+    try {
+      const recent = await listTransactions(200);
+      const key = normalizeNote(note);
+      const hit = recent.find(
+        (item) => item.category && normalizeNote(item.note ?? '') === key
+      );
+      if (!hit?.category) return;
+      const category = visibleCategories.find((item) => item.name === hit.category);
+      if (category) categorySuggestion = { id: category.id, name: category.name };
+    } catch {
+      // Suggestion is best-effort; ignore errors.
     }
   }
 
@@ -333,7 +471,23 @@
         {/if}
         <div class="field" style="grid-column:1 / -1">
           <label for="note">Nội dung</label>
-          <input id="note" bind:value={note} placeholder="GRAB* RIDE" autocomplete="off" aria-label="Nội dung" />
+          <input
+            id="note"
+            bind:value={note}
+            oninput={() => (categorySuggestion = null)}
+            onblur={suggestCategory}
+            placeholder="GRAB* RIDE"
+            autocomplete="off"
+            aria-label="Nội dung"
+          />
+          {#if categorySuggestion && !categoryId}
+            <div class="hint-line">
+              Gợi ý danh mục theo lịch sử:
+              <button type="button" class="link-btn" onclick={applyCategorySuggestion}>
+                {categorySuggestion.name}
+              </button>
+            </div>
+          {/if}
         </div>
         <div class="field">
           <label for="status">Trạng thái</label>
@@ -355,6 +509,13 @@
       </div>
     </form>
 
+    {#if duplicateHint}
+      <div class="ocr-warnings">
+        <div>• {duplicateHint}</div>
+        <div>Bấm <strong>Lưu giao dịch</strong> lần nữa nếu vẫn muốn lưu.</div>
+      </div>
+    {/if}
+
     {#if ocrWarnings.length > 0}
       <div class="ocr-warnings">
         {#each ocrWarnings as warning}
@@ -374,6 +535,14 @@
 
   {#if error}<div class="error-text">{error}</div>{/if}
   {#if notice}<div class="success-text">{notice}</div>{/if}
+  {#if lastSaved}
+    <div class="undo-row">
+      <span>Vừa lưu: {lastSaved.label}</span>
+      <button class="btn secondary" type="button" onclick={undoLast} disabled={undoBusy}>
+        {undoBusy ? 'Đang hoàn tác…' : 'Hoàn tác giao dịch vừa lưu'}
+      </button>
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -424,5 +593,28 @@
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-size: 0.78rem;
     line-height: 1.45;
+  }
+  .hint-line {
+    margin-top: 0.35rem;
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+  .link-btn {
+    border: none;
+    background: none;
+    padding: 0;
+    color: var(--brand-strong);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .undo-row {
+    margin-top: 0.85rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.85rem;
+    color: var(--muted);
   }
 </style>

@@ -149,7 +149,10 @@ thô (hộp thoại **lưu** file vẫn chưa bấm thử).
 **Dán tin nhắn / thông báo ngân hàng** → dán nguyên văn SMS hoặc thông báo app →
 bấm **Phân tích tin nhắn**. Parser gợi ý số tiền (âm/dương), ngày, 4 số cuối tài
 khoản, nội dung, số dư và luôn kèm cảnh báo; không tự lưu. Cùng logic ở CLI:
-`xu parse-notification --text "..."`. Kế hoạch hoàn thiện phần thủ công:
+`xu parse-notification --text "..."`. Màn Nhập tay còn có **cảnh báo trùng**
+(cùng tài khoản/số tiền/ngày ±1/nội dung; bấm Lưu lần nữa mới lưu), **gợi ý
+danh mục** theo lịch sử merchant và nút **Hoàn tác giao dịch vừa lưu**. Kế
+hoạch hoàn thiện phần thủ công:
 [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md).
 
 Lưu ý khi build bằng GNU: `src-tauri/Cargo.toml` dùng `crate-type = ["rlib"]`

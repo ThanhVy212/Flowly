@@ -254,9 +254,14 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   hiển thị Windows** — chỉ thêm tiếng Việt (bỏ chọn "Set as my display language")
   + Optional features → OCR; kiểm tra lại bằng `xu ocr --languages` (hiện máy
   có `en-US`, `zh-Hans-CN`, chưa có `vi-VN`).
-- Chưa làm (theo kế hoạch M1–M4): gợi ý trùng khi nhập tay, gợi ý danh mục,
-  undo từ màn Nhập tay, Excel/PDF sao kê, UI map cột, checkpoint/drift trên UI,
-  nhập nhiều dòng dán tay, OCR lịch sử MoMo.
+- Chưa làm (theo kế hoạch M1–M4): dán nhiều dòng, Excel/PDF sao kê, UI map cột,
+  checkpoint/drift trên UI, OCR lịch sử MoMo.
+- Đã bổ sung tiếp trong M1 (đã bấm thử UI thật): **cảnh báo trùng mềm** (cùng
+  tài khoản/số tiền/ngày ±1/nội dung; lần bấm đầu chỉ cảnh báo, lần sau mới lưu),
+  **gợi ý danh mục** theo lịch sử khi rời ô Nội dung (bấm để điền, không tự gán),
+  **hoàn tác giao dịch vừa lưu** (xoá mềm + điền lại form). Sửa thêm lỗi
+  `addTransaction` không gửi `reimbursable` khi lưu giao dịch không phải doanh
+  nghiệp (Tauri báo thiếu key).
 
 ## Quyết định còn mở
 
