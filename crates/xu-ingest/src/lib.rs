@@ -6,11 +6,13 @@
 
 pub mod amount;
 pub mod error;
+pub mod notification;
 pub mod service;
 pub mod statement;
 pub mod template;
 
 pub use error::{IngestError, Result};
+pub use notification::{ParsedNotification, parse_notification};
 pub use service::{ImportSummary, Ingestor, MessageIngest};
 pub use statement::{
     AmountConvention, ColumnMap, StatementProfile, StatementRead, StatementRow, StatementRowError,

@@ -27,13 +27,13 @@ bởi kiến trúc.
 
 ## 2. Đã chứng minh (có thể kiểm tra lại)
 
-### 2.1 Test tự động — 75 test (74 nếu chưa có ảnh hóa đơn thật)
+### 2.1 Test tự động — 82 test (81 nếu chưa có ảnh hóa đơn thật)
 
 | Crate | Nội dung | Số test |
 | --- | --- | --- |
 | `xu-domain` | Money, HLC, dedup rules, parse ngày/giờ | 24 |
 | `xu-storage` | schema/migration v1→v2, CRUD, op-log, import, dedup, transfer, merge, checkpoint, scope | 12 |
-| `xu-ingest` | số tiền VN, CSV debit/credit + signed + skip_rows, cp1258, template email | 13 |
+| `xu-ingest` | số tiền VN, CSV debit/credit + signed + skip_rows, cp1258, template email, dán tin nhắn ngân hàng | 20 |
 | `xu-categorize` | bỏ dấu, chuẩn hóa merchant, luật ưu tiên | 6 |
 | `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift, tách cá nhân/doanh nghiệp + CSV kế toán | 7 |
 | `xu-backup` | roundtrip, sai mật khẩu, sửa file, backup cũ | 4 |
@@ -69,7 +69,11 @@ cargo test -p xu-ocr
   `report business --month 2026-12 --csv <path> --mark-reported` — đã chạy trên
   DB tạm: tách đúng cá nhân/doanh nghiệp/chưa phân loại, so cùng kỳ năm trước,
   CSV có BOM `EF BB BF`, VAT tính từ tổng, `--mark-reported` bấm lại = 0 dòng.
-- `ocr <ảnh> [--json] [--text]` — chạy trên 10 ảnh thật; xem §2.6.
+- `ocr <ảnh> [--json] [--text]`, `ocr --languages` — chạy trên 10 ảnh thật;
+  xem §2.6.
+- `parse-notification --text "..." [--json]` — đã chạy với tin MB ghi nợ
+  (−45.000 ₫, 12/12/2026, …1234, `GRAB* RIDE`, số dư 1.234.567 ₫) và tin thu
+  Techcombank (+2.500.000 ₫, …5678, `NHAN LUONG`); tin chỉ có số dư bị từ chối.
 
 ### 2.3 SQLCipher
 
@@ -161,6 +165,21 @@ cargo test -p xu-ocr
 - Dữ liệu: ảnh ở `packs/vn/tests/real/ocr_bill/` (gitignore); nhãn ở
   `docs/data-samples/ocr-labels.template.csv`; test `tests/ocr_local.rs` tự bỏ
   qua khi không có ảnh.
+
+### 2.7 Dán tin nhắn ngân hàng (đã chạy CLI + UI)
+
+- Parser heuristic không cần template: số tiền có dấu/đơn vị/nhóm nghìn, ngày
+  `dd/mm/yyyy`, `TK ...1234`, nội dung sau `ND:`/`Nội dung:` hoặc `tại ...`, số dư
+  sau `Số dư`. Bỏ qua số dư khi chọn số tiền, bỏ số 4 chữ số trơn (năm/giờ/thẻ).
+- 7 unit test: MB ghi nợ có số dư, thu không dấu, thông báo app nhiều dòng, số
+  tiền không phân cách, chỉ có số dư (từ chối), không có số tiền (từ chối), tin
+  chỉ có ngày.
+- UI Nhập tay: mục **Dán tin nhắn / thông báo ngân hàng** → **Phân tích tin
+  nhắn** điền số tiền/ngày/nội dung và hiện cảnh báo; nhớ tài khoản lần trước.
+  Đã bấm thử trên cửa sổ thật với tin MB: form điền `-45.000`, `12/12/2026`,
+  `GRAB* RIDE` + 2 cảnh báo (gợi ý và nhắc …1234).
+- Giới hạn: tin nhắn quá khác chuẩn (nhiều số tiền, viết tắt lạ) có thể chọn sai
+  số đầu tiên — vì vậy luôn cảnh báo và không tự lưu.
 
 ## 3. Chưa chứng minh (và vì sao)
 

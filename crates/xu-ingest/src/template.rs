@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use xu_domain::money::Currency;
 use xu_domain::timeutil::{format_utc, parse_datetime};
 use xu_domain::transaction::Channel;
@@ -47,7 +47,7 @@ pub struct Pattern {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
     In,

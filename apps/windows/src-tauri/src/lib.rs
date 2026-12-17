@@ -24,6 +24,7 @@ use xu_domain::money::Currency;
 use xu_domain::timeutil::now_local_date_string;
 use xu_domain::transaction::{ExpenseScope, Status};
 use xu_ingest::amount::parse_amount_minor;
+use xu_ingest::notification::parse_notification as parse_bank_notification;
 use xu_ingest::service::Ingestor;
 use xu_ingest::statement::{StatementProfile, read_statement_file};
 use xu_storage::{Db, Ledger, NewAccount, NewTransaction, TxnQuery};
@@ -1062,6 +1063,11 @@ fn read_receipt(path: String) -> std::result::Result<xu_ocr::ReceiptFields, Stri
     xu_ocr::read_receipt(Path::new(&path)).map_err(|error| format!("{error:#}"))
 }
 
+#[tauri::command]
+fn parse_notification(text: String) -> std::result::Result<xu_ingest::ParsedNotification, String> {
+    parse_bank_notification(&text).map_err(|error| format!("{error:#}"))
+}
+
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -1088,6 +1094,7 @@ pub fn run() {
             import_preview,
             import_statement,
             read_receipt,
+            parse_notification,
             create_backup
         ])
         .run(tauri::generate_context!())

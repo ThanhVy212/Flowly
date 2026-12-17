@@ -114,13 +114,26 @@ enum Command {
     Doctor,
     /// Đọc hóa đơn từ ảnh bằng OCR có sẵn của Windows (không gửi ảnh lên mạng).
     Ocr {
-        image: PathBuf,
+        image: Option<PathBuf>,
         /// In JSON để máy khác đọc.
         #[arg(long)]
         json: bool,
         /// In cả văn bản OCR thô để chỉnh parser.
         #[arg(long)]
         text: bool,
+        /// Liệt kê ngôn ngữ OCR đã cài trên máy.
+        #[arg(long)]
+        languages: bool,
+    },
+    /// Phân tích tin nhắn/thông báo ngân hàng đã dán (gợi ý, không lưu).
+    ParseNotification {
+        /// Văn bản tin nhắn (hoặc dùng --file).
+        #[arg(long, short)]
+        text: Option<String>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1215,7 +1228,36 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Command::Ocr { image, json, text } => {
+        Command::Ocr {
+            image,
+            json,
+            text,
+            languages,
+        } => {
+            if languages {
+                let installed = xu_ocr::available_languages()?;
+                if installed.is_empty() {
+                    println!("Chưa có ngôn ngữ OCR nào trên máy.");
+                } else {
+                    println!("Ngôn ngữ OCR đã cài:");
+                    for tag in installed {
+                        let mark = if tag.to_ascii_lowercase().starts_with("vi") {
+                            "  ← tiếng Việt"
+                        } else {
+                            ""
+                        };
+                        println!("  {tag}{mark}");
+                    }
+                }
+                println!(
+                    "Thêm: Settings → Time & Language → Language & region → \
+                     Tiếng Việt → Language options → Optional features → OCR \
+                     (không cần đổi ngôn ngữ hiển thị của Windows)."
+                );
+                return Ok(());
+            }
+            let image =
+                image.ok_or_else(|| anyhow!("thiếu đường dẫn ảnh (hoặc dùng --languages)"))?;
             let fields = xu_ocr::read_receipt(&image)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&fields)?);
@@ -1252,6 +1294,51 @@ fn run() -> Result<()> {
                 if text {
                     println!("--- văn bản OCR ---");
                     println!("{}", fields.raw_text);
+                }
+            }
+            Ok(())
+        }
+        Command::ParseNotification { text, file, json } => {
+            let raw = match (text, file) {
+                (Some(text), None) => text,
+                (None, Some(path)) => fs::read_to_string(&path)
+                    .with_context(|| format!("không đọc được {}", path.display()))?,
+                (Some(_), Some(_)) => bail!("chọn một trong hai: --text hoặc --file"),
+                (None, None) => bail!("cần --text \"...\" hoặc --file <path>"),
+            };
+            let parsed = xu_ingest::parse_notification(&raw)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&parsed)?);
+            } else {
+                println!(
+                    "Số tiền:   {}",
+                    format_minor(parsed.amount_minor, Currency::VND)
+                );
+                println!(
+                    "Chiều:     {}",
+                    match parsed.direction {
+                        xu_ingest::template::Direction::Out => "chi (out)",
+                        xu_ingest::template::Direction::In => "thu (in)",
+                    }
+                );
+                println!(
+                    "Ngày:      {}",
+                    parsed.occurred_date.as_deref().unwrap_or("(không thấy)")
+                );
+                println!(
+                    "Tài khoản: {}",
+                    parsed
+                        .last4
+                        .as_deref()
+                        .map(|last4| format!("…{last4}"))
+                        .unwrap_or_else(|| "—".to_string())
+                );
+                println!("Nội dung:  {}", parsed.note);
+                if let Some(balance) = parsed.balance_after_minor {
+                    println!("Số dư:     {}", format_minor(balance, Currency::VND));
+                }
+                for warning in &parsed.warnings {
+                    println!("Lưu ý:     {warning}");
                 }
             }
             Ok(())

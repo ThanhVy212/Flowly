@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { addTransaction, isTauri, listAccounts, listCategories, pickFile, readReceipt } from '$lib/backend';
+  import { addTransaction, isTauri, listAccounts, listCategories, parseNotification, pickFile, readReceipt } from '$lib/backend';
   import DateField from '$lib/DateField.svelte';
   import { formatMoney, todayIso } from '$lib/format';
   import { message } from '$lib/state.svelte';
@@ -30,6 +30,9 @@
   let ocrWarnings = $state<string[]>([]);
   let ocrText = $state<string | null>(null);
   let ocrLanguage = $state<string | null>(null);
+  let pasteText = $state('');
+  let pasteBusy = $state(false);
+  let pasteWarnings = $state<string[]>([]);
 
   let visibleCategories = $derived(
     categories.filter((category) => {
@@ -60,7 +63,14 @@
     loading = true;
     try {
       [accounts, categories] = await Promise.all([listAccounts(), listCategories()]);
-      if (!accountId && accounts.length > 0) accountId = accounts[0].id;
+      if (!accountId && accounts.length > 0) {
+        const remembered =
+          typeof localStorage !== 'undefined' ? localStorage.getItem('xu-last-account') : null;
+        accountId =
+          remembered && accounts.some((account) => account.id === remembered)
+            ? remembered
+            : accounts[0].id;
+      }
     } catch (err) {
       error = message(err);
     } finally {
@@ -104,6 +114,9 @@
         txn.scope === 'business' ? 'chi phí doanh nghiệp' : txn.scope === 'personal' ? 'cá nhân' : null
       ].filter(Boolean);
       notice = `Đã lưu ${formatMoney(txn.amountMinor, txn.currency)} — ${tags.join(', ')}.`;
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('xu-last-account', accountId);
+      }
       amount = '';
       note = '';
       categoryId = '';
@@ -114,6 +127,7 @@
       ocrWarnings = [];
       ocrText = null;
       ocrLanguage = null;
+      pasteWarnings = [];
     } catch (err) {
       error = message(err);
     } finally {
@@ -162,6 +176,33 @@
     return value.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
   }
 
+  async function analyzeNotification() {
+    error = null;
+    notice = null;
+    if (!isTauri) {
+      error = 'Chế độ xem trước: phân tích tin nhắn cần app Tauri.';
+      return;
+    }
+    if (!pasteText.trim()) {
+      error = 'Dán tin nhắn/thông báo ngân hàng vào ô trước.';
+      return;
+    }
+    pasteBusy = true;
+    try {
+      const parsed = await parseNotification(pasteText);
+      amount = vnd(parsed.amountMinor);
+      if (parsed.occurredDate) date = parsed.occurredDate;
+      if (parsed.note) note = parsed.note;
+      pasteWarnings = parsed.warnings;
+      notice = 'Đã phân tích tin nhắn — kiểm tra lại số tiền, ngày và tài khoản trước khi lưu.';
+    } catch (err) {
+      pasteWarnings = [];
+      error = message(err);
+    } finally {
+      pasteBusy = false;
+    }
+  }
+
   onMount(load);
 </script>
 
@@ -178,6 +219,38 @@
       Chưa có tài khoản. <a href="/">Tạo tài khoản trước</a> rồi quay lại.
     </div>
   {:else}
+    <details class="paste-box">
+      <summary>Dán tin nhắn / thông báo ngân hàng</summary>
+      <div class="field">
+        <label for="paste">Nội dung tin nhắn</label>
+        <textarea
+          id="paste"
+          rows="4"
+          bind:value={pasteText}
+          placeholder="MB Bank: TK 1234 vừa ghi nợ -45.000VND lúc 12/12/2026 08:30. ND: GRAB* RIDE. Số dư: 1.234.567VND"
+          aria-label="Nội dung tin nhắn ngân hàng"
+        ></textarea>
+      </div>
+      <div class="actions">
+        <button
+          class="btn secondary"
+          type="button"
+          onclick={analyzeNotification}
+          disabled={pasteBusy || saving}
+        >
+          {pasteBusy ? 'Đang phân tích…' : 'Phân tích tin nhắn'}
+        </button>
+      </div>
+    </details>
+
+    {#if pasteWarnings.length > 0}
+      <div class="ocr-warnings">
+        {#each pasteWarnings as warning}
+          <div>• {warning}</div>
+        {/each}
+      </div>
+    {/if}
+
     <form onsubmit={submit}>
       <div class="form-grid">
         <div class="field">
@@ -304,6 +377,21 @@
 </section>
 
 <style>
+  .paste-box {
+    margin: 0 0 1rem;
+  }
+  .paste-box summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 0.9rem;
+    padding: 0.4rem 0;
+  }
+  .paste-box textarea {
+    font-family: inherit;
+    font-size: 0.9rem;
+    line-height: 1.5;
+    resize: vertical;
+  }
   .ocr-warnings {
     margin-top: 1rem;
     padding: 0.6rem 0.85rem;

@@ -239,6 +239,25 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
 - Ảnh thật nằm ở `packs/vn/tests/real/ocr_bill/` và **đã gitignore**; nhãn đối
   chiếu ở `docs/data-samples/ocr-labels.template.csv` (cũng không chứa ảnh).
 
+## D23. Thủ công trước: dán thông báo + OCR + sao kê; tự động chỉ khi có thiết bị 2
+
+- Vì ngân hàng không có API/email (D21), ưu tiên hoàn thiện **luồng thủ công**
+  trước khi bàn tới tự động: [`docs/manual-ingest-plan.md`](manual-ingest-plan.md).
+- Đã thêm parser **dán tin nhắn/thông báo** (`xu-ingest::notification`) — không
+  phụ thuộc template từng ngân hàng: nhận diện số tiền có dấu/đơn vị/nhóm nghìn,
+  ngày `dd/mm/yyyy`, `TK ...1234`, nội dung sau `ND:`/`Nội dung:` hoặc `tại ...`,
+  số dư sau `Số dư`; **không** lấy số dư làm số tiền, bỏ qua số 4 chữ số trơn
+  (năm/thẻ/giờ). Không chắc thì cảnh báo, mặc định chi.
+- UI Nhập tay: mục **Dán tin nhắn / thông báo ngân hàng** + nút **Phân tích tin
+  nhắn**; nhớ tài khoản dùng lần trước. CLI: `xu parse-notification --text ...`.
+- OCR: `xu ocr --languages` liệt kê gói OCR đã cài. **Không cần đổi ngôn ngữ
+  hiển thị Windows** — chỉ thêm tiếng Việt (bỏ chọn "Set as my display language")
+  + Optional features → OCR; kiểm tra lại bằng `xu ocr --languages` (hiện máy
+  có `en-US`, `zh-Hans-CN`, chưa có `vi-VN`).
+- Chưa làm (theo kế hoạch M1–M4): gợi ý trùng khi nhập tay, gợi ý danh mục,
+  undo từ màn Nhập tay, Excel/PDF sao kê, UI map cột, checkpoint/drift trên UI,
+  nhập nhiều dòng dán tay, OCR lịch sử MoMo.
+
 ## Quyết định còn mở
 
 

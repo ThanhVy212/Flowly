@@ -170,6 +170,16 @@ export interface ReceiptFieldsDto {
   warnings: string[];
 }
 
+export interface ParsedNotificationDto {
+  amountMinor: number;
+  occurredDate: string | null;
+  last4: string | null;
+  note: string;
+  balanceAfterMinor: number | null;
+  direction: 'in' | 'out';
+  warnings: string[];
+}
+
 export interface BackupInfoDto {
   createdAt: string;
   transactionCount: number;

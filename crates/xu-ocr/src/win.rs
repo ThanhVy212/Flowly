@@ -12,6 +12,17 @@ use windows::core::HSTRING;
 
 const MAX_DIMENSION: u32 = 2400;
 
+pub fn available_languages() -> Result<Vec<String>> {
+    init_winrt();
+    let languages = OcrEngine::AvailableRecognizerLanguages()?;
+    let mut tags = Vec::new();
+    for language in languages {
+        tags.push(language.LanguageTag()?.to_string());
+    }
+    tags.sort();
+    Ok(tags)
+}
+
 pub fn recognize(path: &Path) -> Result<(String, Option<String>)> {
     init_winrt();
 

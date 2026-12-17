@@ -64,6 +64,19 @@ pub fn read_receipt(path: &Path) -> Result<ReceiptFields> {
     }
 }
 
+/// Language tags of the OCR engines installed on this machine (e.g. `en-US`,
+/// `vi-VN`). Empty on non-Windows.
+pub fn available_languages() -> Result<Vec<String>> {
+    #[cfg(windows)]
+    {
+        win::available_languages()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(Vec::new())
+    }
+}
+
 /// Parse OCR text without touching an image. Useful for tests and for pasted
 /// text from a receipt.
 pub fn parse_receipt_text(text: &str) -> ReceiptFields {

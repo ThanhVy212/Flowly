@@ -33,7 +33,8 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | CLI `xu` | Xong (các lệnh dưới đây) |
 | UI Tauri 2 + SvelteKit | Xong khung + 5 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
 | OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline) + nút "Đọc hóa đơn từ ảnh" trong màn Nhập tay; chất lượng phụ thuộc gói OCR tiếng Việt |
-| IMAP/OAuth, Excel, PDF, MoMo export, parser sao kê thật | Chưa |
+| Dán tin nhắn/thông báo ngân hàng → gợi ý giao dịch | Xong parser heuristic + nút "Phân tích tin nhắn" trong màn Nhập tay; CLI `xu parse-notification` |
+| IMAP/OAuth, Excel, PDF, MoMo export, parser sao kê thật | Chưa (xem [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md)) |
 
 ## Build
 
@@ -123,8 +124,8 @@ DB mặc định `%APPDATA%\xu\xu.db` (đổi bằng `XU_DB`), khóa `xu.key` n�
 Đã kiểm chứng trên máy này: mở UI tạo DB mã hóa (SQLCipher 4.21.0), tạo tài
 khoản, nhập giao dịch chờ duyệt, duyệt giao dịch; nhập sao kê CSV mẫu qua UI
 (4 dòng, 0 trùng) và tạo backup `.xubk` từ UI — CLI `backup verify` xác nhận hợp
-lệ. Sau đó CLI đọc đúng cùng DB (số dư 4.955.000 ₫). Còn **chưa bấm thử** hộp
-thoại chọn/lưu file của Windows.
+lệ. Sau đó CLI đọc đúng cùng DB (số dư 4.955.000 ₫). Hộp thoại **chọn ảnh** đã
+bấm thử; hộp thoại **lưu** file (backup/CSV) vẫn chưa bấm thử.
 
 Phân loại cá nhân/doanh nghiệp cũng đã chạy qua UI thật: nhập giao dịch doanh
 nghiệp kèm nhà cung cấp/số hóa đơn/VAT/hoàn ứng, đổi loại ở trang Chờ duyệt,
@@ -136,10 +137,20 @@ có sẵn trong Windows 10/11 — không tải model, không gửi ảnh lên m�
 hóa đơn từ ảnh** ở màn Nhập tay điền người bán, ngày, tổng tiền, số hóa đơn,
 VAT; luôn hiện văn bản OCR thô để đối chiếu trước khi lưu. Đo trên 10 ảnh thật:
 ngày 5/10, tổng tiền 5/10, người bán 10/10 (một số tên bị méo do OCR). Muốn đọc
-dấu tốt hơn, cài **Tiếng Việt + gói OCR** trong Settings → Time & Language →
-Language & region; nếu chưa có, engine tự dùng `en-US` và cảnh báo. Đã bấm thử
-hộp thoại chọn ảnh native trên máy: chọn ảnh GÒ COFFEE → điền −334.000 ₫,
-01/02/2022 + văn bản thô (hộp thoại **lưu** file vẫn chưa bấm thử).
+dấu tốt hơn, **chỉ cần thêm gói OCR tiếng Việt**, không phải đổi ngôn ngữ hiển
+thị của Windows: Settings → Time & Language → Language & region → **Add a
+language** → Tiếng Việt (bỏ chọn "Set as my display language") → **Language
+options** → Optional features → **OCR**. Kiểm tra bằng `xu ocr --languages`; nếu
+chưa có `vi-VN`, engine tự dùng `en-US` và cảnh báo. Đã bấm thử hộp thoại chọn
+ảnh native trên máy: chọn ảnh GÒ COFFEE → điền −334.000 ₫, 01/02/2022 + văn bản
+thô (hộp thoại **lưu** file vẫn chưa bấm thử).
+
+**Dán tin nhắn/thông báo**: ngân hàng không gửi email, nên màn Nhập tay có mục
+**Dán tin nhắn / thông báo ngân hàng** → dán nguyên văn SMS hoặc thông báo app →
+bấm **Phân tích tin nhắn**. Parser gợi ý số tiền (âm/dương), ngày, 4 số cuối tài
+khoản, nội dung, số dư và luôn kèm cảnh báo; không tự lưu. Cùng logic ở CLI:
+`xu parse-notification --text "..."`. Kế hoạch hoàn thiện phần thủ công:
+[`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md).
 
 Lưu ý khi build bằng GNU: `src-tauri/Cargo.toml` dùng `crate-type = ["rlib"]`
 (không `cdylib`) vì MinGW chặn DLL quá 65.535 export
@@ -170,6 +181,11 @@ xu --db D:\xu\xu.db txn transfer --from "MB Bank" --to "MoMo" --amount "200.000"
 xu ocr D:\hoadon\bill.jpg
 xu ocr D:\hoadon\bill.jpg --json     # để máy khác đọc
 xu ocr D:\hoadon\bill.jpg --text     # in văn bản thô để kiểm tra/chỉnh parser
+xu ocr --languages                   # xem Windows đã cài OCR ngôn ngữ nào
+
+# 3c. Dán tin nhắn/thông báo ngân hàng → gợi ý (không lưu DB)
+xu parse-notification --text "MB Bank: TK 1234 vừa ghi nợ -45.000VND lúc 12/12/2026 08:30. ND: GRAB* RIDE. Số dư: 1.234.567VND"
+xu parse-notification --file tin-nhan.txt --json
 
 # 4. Nhập sao kê (xem trước, rồi nhập thật)
 xu --db D:\xu\xu.db import statement acb.csv --account "MB Bank" `

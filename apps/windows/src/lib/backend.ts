@@ -9,6 +9,7 @@ import type {
   CategoryDto,
   ImportPreviewDto,
   ImportReportDto,
+  ParsedNotificationDto,
   ReceiptFieldsDto,
   StatusDto,
   SummaryDto,
@@ -166,6 +167,10 @@ export async function createBackup(input: {
 
 export async function readReceipt(path: string): Promise<ReceiptFieldsDto> {
   return call<ReceiptFieldsDto>('read_receipt', { path });
+}
+
+export async function parseNotification(text: string): Promise<ParsedNotificationDto> {
+  return call<ParsedNotificationDto>('parse_notification', { text });
 }
 
 export async function pickFile(
