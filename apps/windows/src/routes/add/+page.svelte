@@ -7,14 +7,14 @@
     listAccounts,
     listCategories,
     listTransactions,
-    parseNotification,
+    parseNotifications,
     pickFile,
     readReceipt
   } from '$lib/backend';
   import DateField from '$lib/DateField.svelte';
   import { formatDate, formatMoney, parseAmountMinor, todayIso } from '$lib/format';
   import { message } from '$lib/state.svelte';
-  import type { AccountDto, CategoryDto } from '$lib/types';
+  import type { AccountDto, CategoryDto, NotificationBatchItemDto, TxnDto } from '$lib/types';
 
   type ScopeValue = '' | 'personal' | 'business';
 
@@ -43,6 +43,11 @@
   let pasteText = $state('');
   let pasteBusy = $state(false);
   let pasteWarnings = $state<string[]>([]);
+  let batchItems = $state<NotificationBatchItemDto[]>([]);
+  let batchSelected = $state<boolean[]>([]);
+  let batchDuplicates = $state<number[]>([]);
+  let batchBusy = $state(false);
+  let batchNotice = $state<string | null>(null);
   let duplicateHint = $state<string | null>(null);
   let duplicateSignature = $state('');
   let categorySuggestion = $state<{ id: string; name: string } | null>(null);
@@ -250,6 +255,42 @@
     return value.trim().toLowerCase().replace(/\s+/g, ' ');
   }
 
+  /** Same soft-duplicate rule as the single form: same account, same signed
+   * amount, date ±1 day, and same note (or one side has no note). */
+  function potentialDuplicate(
+    recent: TxnDto[],
+    accountId: string,
+    amountMinor: number,
+    date: string,
+    note: string
+  ): TxnDto | undefined {
+    const wantedNote = normalizeNote(note);
+    return recent.find((item) => {
+      if (item.accountId !== accountId || item.amountMinor !== amountMinor) return false;
+      const diff = Math.abs(
+        new Date(`${date}T00:00:00Z`).getTime() - new Date(`${item.occurredDate}T00:00:00Z`).getTime()
+      );
+      if (Number.isNaN(diff) || diff > 86_400_000) return false;
+      const existingNote = normalizeNote(item.note ?? '');
+      return !existingNote || !wantedNote || existingNote === wantedNote;
+    });
+  }
+
+  function batchWarnings(item: NotificationBatchItemDto): string[] {
+    return (item.parsed?.warnings ?? []).filter((warning) => !warning.includes('chỉ là gợi ý'));
+  }
+
+  function currentAccountName(): string {
+    return accounts.find((account) => account.id === accountId)?.name ?? 'tài khoản';
+  }
+
+  let batchSelectedCount = $derived(
+    batchItems.reduce(
+      (count, item, index) => count + (batchSelected[index] && item.parsed ? 1 : 0),
+      0
+    )
+  );
+
   function applyCategorySuggestion() {
     if (!categorySuggestion) return;
     categoryId = categorySuggestion.id;
@@ -317,6 +358,11 @@
   async function analyzeNotification() {
     error = null;
     notice = null;
+    batchNotice = null;
+    batchItems = [];
+    batchSelected = [];
+    batchDuplicates = [];
+    pasteWarnings = [];
     if (!isTauri) {
       error = 'Chế độ xem trước: phân tích tin nhắn cần app Tauri.';
       return;
@@ -327,17 +373,147 @@
     }
     pasteBusy = true;
     try {
-      const parsed = await parseNotification(pasteText);
-      amount = vnd(parsed.amountMinor);
-      if (parsed.occurredDate) date = parsed.occurredDate;
-      if (parsed.note) note = parsed.note;
-      pasteWarnings = parsed.warnings;
-      notice = 'Đã phân tích tin nhắn — kiểm tra lại số tiền, ngày và tài khoản trước khi lưu.';
+      const items = await parseNotifications(pasteText);
+      if (items.length === 0) {
+        error = 'Không thấy nội dung tin nhắn.';
+        return;
+      }
+      if (items.length === 1) {
+        // Single message: fill the form exactly like before.
+        const only = items[0];
+        if (!only.parsed) {
+          error = only.error ?? 'Không đọc được tin nhắn.';
+          return;
+        }
+        const parsed = only.parsed;
+        amount = vnd(parsed.amountMinor);
+        if (parsed.occurredDate) date = parsed.occurredDate;
+        if (parsed.note) note = parsed.note;
+        pasteWarnings = parsed.warnings;
+        notice = 'Đã phân tích tin nhắn — kiểm tra lại số tiền, ngày và tài khoản trước khi lưu.';
+        return;
+      }
+      // Several messages: preview table, nothing is saved yet.
+      batchItems = items;
+      batchSelected = items.map((item) => item.parsed !== null);
+      const parsedCount = items.filter((item) => item.parsed).length;
+      const rejectedCount = items.length - parsedCount;
+      batchNotice =
+        `Đã tách ${items.length} tin: ${parsedCount} phân tích được, ${rejectedCount} bỏ qua. ` +
+        'Bỏ chọn dòng chưa đúng rồi bấm nhập — mọi giao dịch vào trạng thái chờ duyệt.';
     } catch (err) {
-      pasteWarnings = [];
       error = message(err);
     } finally {
       pasteBusy = false;
+    }
+  }
+
+  async function importBatch() {
+    error = null;
+    notice = null;
+    batchDuplicates = [];
+    if (!isTauri) {
+      error = 'Chế độ xem trước: nhập giao dịch cần app Tauri.';
+      return;
+    }
+    if (!accountId) {
+      error = 'Chọn tài khoản nhận giao dịch.';
+      return;
+    }
+    const account = accounts.find((item) => item.id === accountId);
+    if ((account?.currency ?? 'VND') !== 'VND') {
+      error = 'Tin nhắn ngân hàng hiện chỉ hỗ trợ tài khoản VND.';
+      return;
+    }
+    const chosen = batchItems
+      .map((item, index) => ({ item, index }))
+      .filter(({ item, index }) => batchSelected[index] && item.parsed);
+    if (chosen.length === 0) {
+      error = 'Chọn ít nhất một tin nhắn đã phân tích.';
+      return;
+    }
+    batchBusy = true;
+    try {
+      const recent = await listTransactions(200);
+      const duplicateIndexes: number[] = [];
+      const chosenSet = new Set(chosen.map(({ index }) => index));
+      chosen.forEach(({ item, index }, position) => {
+        const parsed = item.parsed!;
+        const date = parsed.occurredDate ?? todayIso();
+        const earlier = chosen.slice(0, position).map(({ item: other, index: otherIndex }) => ({
+          id: String(otherIndex),
+          accountId,
+          accountName: '',
+          currency: 'VND',
+          amountMinor: other.parsed!.amountMinor,
+          occurredDate: other.parsed!.occurredDate ?? todayIso(),
+          note: other.parsed!.note || null,
+          status: 'pending',
+          category: null,
+          scope: null,
+          businessParty: null,
+          invoiceNumber: null,
+          vatMinor: null,
+          reimbursable: false,
+          reportedAt: null,
+          flag: null
+        })) as TxnDto[];
+        if (
+          potentialDuplicate(recent, accountId, parsed.amountMinor, date, parsed.note) ||
+          potentialDuplicate(earlier, accountId, parsed.amountMinor, date, parsed.note)
+        ) {
+          duplicateIndexes.push(index);
+        }
+      });
+      if (duplicateIndexes.length > 0) {
+        batchDuplicates = duplicateIndexes;
+        return;
+      }
+      let inserted = 0;
+      const failed = new Map<number, string>();
+      for (const { item, index } of chosen) {
+        const parsed = item.parsed!;
+        try {
+          await addTransaction({
+            accountId,
+            amount: String(parsed.amountMinor),
+            date: parsed.occurredDate ?? todayIso(),
+            note: parsed.note || undefined,
+            confirm: false
+          });
+          inserted += 1;
+        } catch (err) {
+          failed.set(index, message(err));
+        }
+      }
+      // Keep only rows that failed (retry) or were not selected (so the user
+      // sees what is left), drop the ones that were saved.
+      const remainingItems: NotificationBatchItemDto[] = [];
+      const remainingSelected: boolean[] = [];
+      batchItems.forEach((item, index) => {
+        if (chosenSet.has(index) && !failed.has(index)) return;
+        remainingItems.push(item);
+        remainingSelected.push(failed.has(index) || batchSelected[index]);
+      });
+      batchItems = remainingItems;
+      batchSelected = remainingSelected;
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('xu-last-account', accountId);
+      }
+      if (failed.size === 0) {
+        batchNotice = null;
+        batchItems = [];
+        batchSelected = [];
+        pasteText = '';
+        notice = `Đã nhập ${inserted} giao dịch từ tin nhắn vào ${account?.name ?? 'tài khoản'} (chờ duyệt). Kiểm tra lại ở màn Chờ duyệt.`;
+      } else {
+        const firstError = failed.values().next().value ?? '';
+        batchNotice = `Đã nhập ${inserted} giao dịch; ${failed.size} dòng chưa lưu được (còn lại trong bảng). ${firstError}`;
+      }
+    } catch (err) {
+      error = message(err);
+    } finally {
+      batchBusy = false;
     }
   }
 
@@ -360,11 +536,18 @@
     <details class="paste-box">
       <summary>Dán tin nhắn / thông báo ngân hàng</summary>
       <div class="field">
-        <label for="paste">Nội dung tin nhắn</label>
+        <label for="paste">Nội dung tin nhắn (dán 1 tin hoặc nhiều tin — mỗi tin cách nhau dòng trống / mỗi dòng 1 tin)</label>
         <textarea
           id="paste"
           rows="4"
           bind:value={pasteText}
+          oninput={() => {
+            batchItems = [];
+            batchSelected = [];
+            batchDuplicates = [];
+            batchNotice = null;
+            pasteWarnings = [];
+          }}
           placeholder="MB Bank: TK 1234 vừa ghi nợ -45.000VND lúc 12/12/2026 08:30. ND: GRAB* RIDE. Số dư: 1.234.567VND"
           aria-label="Nội dung tin nhắn ngân hàng"
         ></textarea>
@@ -386,6 +569,109 @@
         {#each pasteWarnings as warning}
           <div>• {warning}</div>
         {/each}
+      </div>
+    {/if}
+
+    {#if batchNotice}
+      <div class="hint-line batch-notice">{batchNotice}</div>
+    {/if}
+
+    {#if batchItems.length > 0}
+      <div class="batch-box">
+        {#if batchDuplicates.length > 0}
+          <div class="batch-dup-note warn-text">
+            Có dòng có thể trùng giao dịch đã có (hoặc trùng nhau trong cùng lần dán) — bỏ
+            chọn dòng tô vàng rồi bấm nhập lại.
+          </div>
+        {/if}
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Lấy</th>
+                <th>Dòng</th>
+                <th>Ngày</th>
+                <th class="num">Số tiền</th>
+                <th>Nội dung</th>
+                <th>Kiểm tra</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each batchItems as item, index (index)}
+                <tr
+                  class:batch-rejected={!item.parsed}
+                  class:batch-duplicate={batchDuplicates.includes(index)}
+                >
+                  <td>
+                    {#if item.parsed}
+                      <input
+                        type="checkbox"
+                        checked={batchSelected[index] ?? false}
+                        aria-label={`Chọn tin nhắn dòng ${item.line}`}
+                        onchange={(event) => {
+                          batchSelected[index] = (event.currentTarget as HTMLInputElement).checked;
+                          batchDuplicates = batchDuplicates.filter((i) => i !== index);
+                        }}
+                      />
+                    {:else}
+                      —
+                    {/if}
+                  </td>
+                  <td class="muted">{item.line}</td>
+                  {#if item.parsed}
+                    <td>
+                      {#if item.parsed.occurredDate}
+                        {formatDate(item.parsed.occurredDate)}
+                      {:else}
+                        <span class="warn-text">(hôm nay?)</span>
+                      {/if}
+                    </td>
+                    <td
+                      class="num"
+                      class:neg={item.parsed.amountMinor < 0}
+                      class:pos={item.parsed.amountMinor > 0}
+                    >
+                      {formatMoney(item.parsed.amountMinor, 'VND')}
+                    </td>
+                    <td>
+                      {item.parsed.note || '—'}
+                      {#if item.parsed.last4}
+                        <span class="muted"> · …{item.parsed.last4}</span>
+                      {/if}
+                    </td>
+                    <td class="check-cell">
+                      {#if batchDuplicates.includes(index)}
+                        <div class="warn-text">
+                          Có thể trùng giao dịch đã có / tin khác trong cùng lần dán — bỏ chọn dòng này.
+                        </div>
+                      {/if}
+                      {#each batchWarnings(item) as warning}
+                        <div class="warn-text">{warning}</div>
+                      {/each}
+                    </td>
+                  {:else}
+                    <td colspan="4">
+                      <div class="warn-text">Bỏ qua: {item.error}</div>
+                      <div class="muted">“{item.raw}”</div>
+                    </td>
+                  {/if}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        <div class="actions">
+          <button
+            class="btn"
+            type="button"
+            onclick={importBatch}
+            disabled={batchBusy || batchSelectedCount === 0}
+          >
+            {batchBusy
+              ? 'Đang nhập…'
+              : `Nhập ${batchSelectedCount} giao dịch vào ${currentAccountName()} (chờ duyệt)`}
+          </button>
+        </div>
       </div>
     {/if}
 
@@ -593,6 +879,63 @@
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-size: 0.78rem;
     line-height: 1.45;
+  }
+  .batch-notice {
+    margin: 0.75rem 0 0;
+  }
+  .batch-box {
+    margin-top: 0.6rem;
+    padding: 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+  }
+  .batch-dup-note {
+    margin-bottom: 0.5rem;
+    font-weight: 600;
+  }
+  .batch-box .table-scroll {
+    overflow-x: auto;
+  }
+  .batch-box table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+  }
+  .batch-box th,
+  .batch-box td {
+    padding: 0.4rem 0.5rem;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    vertical-align: top;
+  }
+  .batch-box th {
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .batch-box td.num,
+  .batch-box th.num {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .batch-box .check-cell {
+    min-width: 180px;
+  }
+  .batch-rejected td {
+    background: var(--bg);
+  }
+  .batch-duplicate td {
+    background: var(--warn-soft);
+  }
+  .warn-text {
+    color: var(--ink);
+    font-size: 0.8rem;
+    line-height: 1.4;
+  }
+  .batch-box .actions {
+    margin-top: 0.65rem;
+    margin-bottom: 0;
   }
   .hint-line {
     margin-top: 0.35rem;

@@ -3,14 +3,15 @@
 <img src="docs/brand/flowly-logo.svg" alt="Flowly" width="72" align="left" />
 
 Flowly (tên kỹ thuật trong mã nguồn: **Xu**) là ứng dụng quản lý chi tiêu cá nhân
-cho người dùng Việt Nam: nhập giao dịch thủ công, nhập sao kê ngân hàng (CSV), đọc
-ảnh hóa đơn bằng OCR có sẵn của Windows, đọc email/SMS giao dịch theo template,
-chống trùng giữa các nguồn, tách chi tiêu cá nhân/doanh nghiệp, báo cáo thu/chi và
-**backup mã hóa có kiểm thử restore**. Kế hoạch gốc: [`plan-v3.md`](plan-v3.md).
+cho người dùng Việt Nam: nhập giao dịch thủ công, nhập sao kê ngân hàng (CSV /
+Excel), đọc ảnh hóa đơn bằng OCR có sẵn của Windows, dán tin nhắn/thông báo
+ngân hàng, đọc email/SMS giao dịch theo template, chống trùng giữa các nguồn,
+tách chi tiêu cá nhân/doanh nghiệp, báo cáo thu/chi và **backup mã hóa có kiểm
+thử restore**. Kế hoạch gốc: [`plan-v3.md`](plan-v3.md).
 
 Trạng thái hiện tại: **Giai đoạn 1 (lõi + CLI) đã chạy được** và **khung UI
 Tauri 2 đã chạy thật trên máy này** (5 màn hình, DB SQLCipher, báo cáo cá nhân /
-doanh nghiệp). Giai đoạn 0 mới xong phần kỹ thuật. IMAP, Excel/PDF, parser sao kê
+doanh nghiệp). Giai đoạn 0 mới xong phần kỹ thuật. IMAP, PDF, parser sao kê
 thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có engine chạy
 được nhưng còn phụ thuộc gói ngôn ngữ Windows (xem
 [`docs/phase-0-go-no-go.md`](docs/phase-0-go-no-go.md)).
@@ -23,7 +24,7 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Schema v2: `scope` cá nhân/doanh nghiệp + trường kế toán | Xong (`docs/schema-v2.sql`, migration tự động) |
 | SQLCipher (khóa 32 byte), WAL, foreign keys | Xong; đã mở DB mã hóa thật (`cipher_version = 4.21.0`) trên máy này bằng toolchain GNU |
 | Giao dịch: pending → confirm, sửa/xóa mềm, transfer, merge/unmerge | Xong, có test |
-| Import CSV theo profile TOML + fingerprint chống trùng + undo batch | Xong, có test |
+| Import sao kê theo profile TOML (CSV/UTF-8/cp1258 + Excel `.xlsx/.xls/.xlsb/.ods`) + fingerprint chống trùng + undo batch | Xong, có test |
 | Đọc email/SMS theo template TOML (full/partial/failed) | Xong engine, template còn **giả thuyết** |
 | Dedup chéo nguồn (merge 1-1, ambiguous → flag) | Xong cho luồng email/SMS |
 | Chuẩn hóa merchant + luật phân loại tiếng Việt | Xong, luật mặc định |
@@ -33,8 +34,8 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | CLI `xu` | Xong (các lệnh dưới đây) |
 | UI Tauri 2 + SvelteKit | Xong khung + 5 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
 | OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline) + nút "Đọc hóa đơn từ ảnh" trong màn Nhập tay; chất lượng phụ thuộc gói OCR tiếng Việt |
-| Dán tin nhắn/thông báo ngân hàng → gợi ý giao dịch | Xong parser heuristic + nút "Phân tích tin nhắn" trong màn Nhập tay; CLI `xu parse-notification` |
-| IMAP/OAuth, Excel, PDF, MoMo export, parser sao kê thật | Chưa (xem [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md)) |
+| Dán tin nhắn/thông báo ngân hàng → gợi ý giao dịch (1 tin hoặc nhiều tin) | Xong parser heuristic + nút "Phân tích tin nhắn" trong màn Nhập tay; nhiều tin có bảng xem trước + nhập hàng loạt; CLI `xu parse-notification [--batch]` |
+| IMAP/OAuth, PDF, MoMo export, parser sao kê thật | Chưa (xem [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md)) |
 
 ## Build
 
@@ -148,11 +149,13 @@ thô (hộp thoại **lưu** file vẫn chưa bấm thử).
 **Dán tin nhắn/thông báo**: ngân hàng không gửi email, nên màn Nhập tay có mục
 **Dán tin nhắn / thông báo ngân hàng** → dán nguyên văn SMS hoặc thông báo app →
 bấm **Phân tích tin nhắn**. Parser gợi ý số tiền (âm/dương), ngày, 4 số cuối tài
-khoản, nội dung, số dư và luôn kèm cảnh báo; không tự lưu. Cùng logic ở CLI:
-`xu parse-notification --text "..."`. Màn Nhập tay còn có **cảnh báo trùng**
-(cùng tài khoản/số tiền/ngày ±1/nội dung; bấm Lưu lần nữa mới lưu), **gợi ý
-danh mục** theo lịch sử merchant và nút **Hoàn tác giao dịch vừa lưu**. Kế
-hoạch hoàn thiện phần thủ công:
+khoản, nội dung, số dư và luôn kèm cảnh báo; không tự lưu. Dán **nhiều tin**
+(mỗi tin cách nhau dòng trống) → bảng xem trước từng dòng, dòng lỗi giữ kèm lý do,
+dòng trùng bị đánh dấu, bấm nhập hàng loạt để tạo `pending`. Cùng logic ở CLI:
+`xu parse-notification --text "..." [--batch] [--json]`. Màn Nhập tay còn có
+**cảnh báo trùng** (cùng tài khoản/số tiền/ngày ±1/nội dung; bấm Lưu lần nữa mới
+lưu), **gợi ý danh mục** theo lịch sử merchant và nút **Hoàn tác giao dịch vừa
+lưu**. Kế hoạch hoàn thiện phần thủ công:
 [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md).
 
 Lưu ý khi build bằng GNU: `src-tauri/Cargo.toml` dùng `crate-type = ["rlib"]`
@@ -189,8 +192,9 @@ xu ocr --languages                   # xem Windows đã cài OCR ngôn ngữ nà
 # 3c. Dán tin nhắn/thông báo ngân hàng → gợi ý (không lưu DB)
 xu parse-notification --text "MB Bank: TK 1234 vừa ghi nợ -45.000VND lúc 12/12/2026 08:30. ND: GRAB* RIDE. Số dư: 1.234.567VND"
 xu parse-notification --file tin-nhan.txt --json
+xu parse-notification --batch --text "<dán nhiều tin cách nhau dòng trống>" --json
 
-# 4. Nhập sao kê (xem trước, rồi nhập thật)
+# 4. Nhập sao kê CSV hoặc Excel (xem trước, rồi nhập thật; Excel lấy sheet đầu tiên)
 xu --db D:\xu\xu.db import statement acb.csv --account "MB Bank" `
   --profile packs\vn\statements\acb-csv.toml --dry-run
 xu --db D:\xu\xu.db import statement acb.csv --account "MB Bank" `
@@ -250,7 +254,7 @@ Chi tiết định dạng, cách che dữ liệu và ví dụ:
 crates/
   xu-domain/      HLC, Money, transaction/account, dedup rules
   xu-storage/     SQLCipher, migrations, repositories, op_log
-  xu-ingest/      template email/SMS, CSV statement, dedup orchestration
+  xu-ingest/      template email/SMS, sao kê CSV/Excel, dán tin nhắn, dedup orchestration
   xu-categorize/  merchant normalization + luật phân loại
   xu-analytics/   truy vấn tổng hợp
   xu-backup/      .xubk format, verify, restore

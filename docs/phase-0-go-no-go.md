@@ -2,7 +2,8 @@
 
 Ngày: 2026-12-13 (cập nhật 2026-12-14: khung UI Tauri 2 chạy thật bằng GNU;
 2026-12-15: schema v2 phân loại cá nhân/doanh nghiệp, báo cáo kế toán, thanh tiêu
-đề tự vẽ; 2026-12-16: OCR hóa đơn bằng Windows.Media.Ocr, bỏ giả định email MB).
+đề tự vẽ; 2026-12-16: OCR hóa đơn bằng Windows.Media.Ocr, bỏ giả định email MB;
+2026-12-17: dán nhiều tin nhắn, đọc sao kê Excel `.xlsx`).
 Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
 
 ## 1. Kết luận
@@ -27,13 +28,13 @@ bởi kiến trúc.
 
 ## 2. Đã chứng minh (có thể kiểm tra lại)
 
-### 2.1 Test tự động — 82 test (81 nếu chưa có ảnh hóa đơn thật)
+### 2.1 Test tự động — 89 test (88 nếu chưa có ảnh hóa đơn thật)
 
 | Crate | Nội dung | Số test |
 | --- | --- | --- |
 | `xu-domain` | Money, HLC, dedup rules, parse ngày/giờ | 24 |
 | `xu-storage` | schema/migration v1→v2, CRUD, op-log, import, dedup, transfer, merge, checkpoint, scope | 12 |
-| `xu-ingest` | số tiền VN, CSV debit/credit + signed + skip_rows, cp1258, template email, dán tin nhắn ngân hàng | 20 |
+| `xu-ingest` | số tiền VN, CSV debit/credit/signed + skip_rows + cp1258, Excel `.xlsx` (calamine), template email, dán tin nhắn đơn + nhiều tin | 27 |
 | `xu-categorize` | bỏ dấu, chuẩn hóa merchant, luật ưu tiên | 6 |
 | `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift, tách cá nhân/doanh nghiệp + CSV kế toán | 7 |
 | `xu-backup` | roundtrip, sai mật khẩu, sửa file, backup cũ | 4 |
@@ -200,15 +201,43 @@ cargo test -p xu-ocr
   `xu ocr --languages` chỉ trả `en-US`, `zh-Hans-CN`) — cần cài Optional
   feature **OCR** của tiếng Việt rồi đo lại 10 ảnh.
 
+### 2.9 Dán nhiều tin nhắn & sao kê Excel (đã chạy CLI + UI thật)
+
+- **Dán nhiều tin**: tin cách nhau dòng trống; nếu mọi dòng không trống trong
+  một khối đều tự phân tích được thì mỗi dòng là một tin, ngược lại cả khối là
+  một thông báo nhiều dòng. 5 unit test mới (tách khối, tách dòng, giữ khối
+  nhiều dòng, dòng bị từ chối giữ kèm lỗi, khối nhiều dòng có dòng gợi ý).
+- CLI `xu parse-notification --batch --text "..." [--json]`: 3 tin (2 phân tích
+  được, 1 bỏ qua) in đúng số tiền/ngày/nội dung/4 số cuối và lý do bỏ qua.
+- UI Nhập tay: dán 2 tin + 1 tin rác → "Đã tách 3 tin: 2 phân tích được, 1 bỏ
+  qua"; bảng xem trước có checkbox, dòng rác giữ lại kèm lỗi; bấm
+  **Nhập 2 giao dịch vào MB Bank (chờ duyệt)** → "Đã nhập 2 giao dịch từ tin
+  nhắn vào MB Bank (chờ duyệt)".
+- **Sao kê Excel**: `xu-ingest` dùng `calamine` (feature `dates`), nhận diện
+  file theo magic bytes (ZIP/OLE) nên không phụ thuộc đuôi file; đọc sheet đầu
+  tiên, ô kiểu ngày Excel → `yyyy-mm-dd`, số → chuỗi; dùng lại profile TOML
+  (`skip_rows`, cột ngày/số tiền/nội dung/số dư/mã GD) và fingerprint chống
+  trùng. 2 unit test mới dựng file `.xlsx` tổng hợp trong bộ nhớ (có dòng tiêu
+  đề phía trên, dòng lỗi ngày, ô ngày kiểu Excel).
+- **Chống trùng khi nhập hàng loạt** (chạy UI thật): dán lại 2 tin đã nhập → bảng
+  tô vàng cả 2 dòng + ghi chú "Có dòng có thể trùng… — bỏ chọn dòng tô vàng rồi
+  bấm nhập lại", không nhập gì; dán 3 tin trong đó 2 tin giống nhau → chỉ dòng
+  trùng trong cùng lần dán bị tô vàng; bỏ chọn đúng dòng đó → nút đổi thành
+  "Nhập 2 giao dịch…" → "Đã nhập 2 giao dịch từ tin nhắn vào MB Bank (chờ duyệt)".
+- CLI trên file `.xlsx` tổng hợp (`skip_rows = 1`): dry-run "2 dòng đọc được,
+  1 lỗi, encoding excel"; nhập batch "2 mới, 0 trùng bỏ qua"; nhập lại "0 mới,
+  2 trùng bỏ qua". UI Nhập sao kê nhận `.csv,.txt,.xlsx,.xls,.xlsb,.ods`; xem
+  trước và nhập thật cho cùng kết quả "2 mới, 0 trùng, 0 lỗi".
+
 ## 3. Chưa chứng minh (và vì sao)
 
 | Việc | Thiếu gì | Ảnh hưởng |
 | --- | --- | --- |
 | Parser sao kê MB/Techcombank/ACB đúng | 1–2 file sao kê thật đã che mỗi ngân hàng (email chỉ khi ngân hàng có gửi) | có thể nhập sai/không nhập được |
 | MoMo | 1 file export thật + định dạng | chưa có parser |
-| Excel/PDF sao kê | mẫu thật + thư viện | hiện chỉ CSV |
+| Excel/PDF sao kê | mẫu thật; PDF chưa có thư viện/mẫu | Excel `.xlsx/.xls/.xlsb/.ods` đã đọc được (sheet đầu, `skip_rows`, kiểm chứng bằng file tổng hợp); PDF chưa |
 | IMAP/OAuth (tuỳ chọn) | tài khoản email + quyết định lưu token | không còn bắt buộc cho MVP |
-| UI: hộp thoại lưu/chọn file | thao tác tay trên hộp thoại Windows | chọn ảnh OCR đã bấm thử; lưu backup/CSV và chọn CSV còn dùng đường dẫn nhập tay |
+| UI: hộp thoại lưu/chọn file | thao tác tay trên hộp thoại Windows | chọn ảnh OCR đã bấm thử; lưu backup/CSV và chọn sao kê (CSV/Excel) còn dùng đường dẫn nhập tay |
 | OCR tiếng Việt chính xác cao | gói OCR tiếng Việt của Windows + nhãn đã duyệt | hiện dùng `en-US` nên mất dấu; ngày/tổng vẫn đọc được 5/10 |
 | Build phát hành | MSVC + ký số (tùy chọn) | bản GNU chỉ để dev; NSIS chưa chạy |
 | Crash safety | test giả lập kill -9 | mới dựa trên transaction/WAL |
@@ -268,7 +297,8 @@ cargo test -p xu-ocr
    mới đổi backend sang Tesseract/PaddleOCR.
 5. Cầu nối thông báo điện thoại (Android notification / iOS Shortcut) chỉ khi có
    thiết bị thứ hai; không lưu credentials ngân hàng.
-6. Excel/PDF, MoMo, ngân sách, định kỳ (giai đoạn 3).
+6. PDF sao kê, MoMo, ngân sách, định kỳ (giai đoạn 3); UI map cột + bảng map thẻ
+   khi có mẫu thật.
 
 ## Phụ lục — môi trường đã kiểm chứng
 

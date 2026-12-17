@@ -12,7 +12,9 @@ pub mod statement;
 pub mod template;
 
 pub use error::{IngestError, Result};
-pub use notification::{ParsedNotification, parse_notification};
+pub use notification::{
+    NotificationBatchItem, ParsedNotification, parse_notification, parse_notifications,
+};
 pub use service::{ImportSummary, Ingestor, MessageIngest};
 pub use statement::{
     AmountConvention, ColumnMap, StatementProfile, StatementRead, StatementRow, StatementRowError,

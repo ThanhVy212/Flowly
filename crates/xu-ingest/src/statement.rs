@@ -1,5 +1,7 @@
+use std::io::Cursor;
 use std::path::Path;
 
+use calamine::{Data, Reader, open_workbook_auto_from_rs};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -82,6 +84,9 @@ pub fn read_statement(
     currency: &Currency,
     account_id: Uuid,
 ) -> Result<StatementRead> {
+    if is_spreadsheet(bytes) {
+        return read_statement_spreadsheet(bytes, profile, currency, account_id);
+    }
     let (text, encoding) = decode(bytes);
     read_statement_text(&text, encoding, profile, currency, account_id)
 }
@@ -138,7 +143,8 @@ fn read_statement_text(
         .headers()
         .map_err(|e| IngestError::Csv(e.to_string()))?
         .clone();
-    let header_index = HeaderIndex::new(&headers);
+    let header_cells: Vec<String> = headers.iter().map(str::to_string).collect();
+    let header_index = HeaderIndex::new(&header_cells);
 
     let required = [
         Some(profile.columns.date.as_str()),
@@ -169,7 +175,7 @@ fn read_statement_text(
     for (index, record) in reader.records().enumerate() {
         let line = index + 2 + line_offset; // header follows the preamble
         let record = match record {
-            Ok(record) => record,
+            Ok(record) => record.iter().map(str::to_string).collect::<Vec<_>>(),
             Err(e) => {
                 errors.push(StatementRowError {
                     line,
@@ -193,8 +199,120 @@ fn read_statement_text(
     })
 }
 
+/// Excel/ODS/XLSB workbooks are ZIP (or legacy OLE) containers. CSV is plain
+/// text, so the magic bytes are enough to choose the reader.
+fn is_spreadsheet(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+}
+
+fn read_statement_spreadsheet(
+    bytes: &[u8],
+    profile: &StatementProfile,
+    currency: &Currency,
+    account_id: Uuid,
+) -> Result<StatementRead> {
+    let cursor = Cursor::new(bytes.to_vec());
+    let mut workbook = open_workbook_auto_from_rs(cursor)
+        .map_err(|e| IngestError::Csv(format!("không mở được file Excel: {e}")))?;
+    let sheet_name = workbook
+        .sheet_names()
+        .first()
+        .cloned()
+        .ok_or_else(|| IngestError::Csv("file Excel không có sheet nào".into()))?;
+    let range = workbook
+        .worksheet_range(&sheet_name)
+        .map_err(|e| IngestError::Csv(format!("không đọc được sheet {sheet_name:?}: {e}")))?;
+    let rows: Vec<Vec<String>> = range
+        .rows()
+        .map(|row| row.iter().map(cell_text).collect())
+        .collect();
+    read_statement_rows(&rows, profile, currency, account_id)
+}
+
+fn read_statement_rows(
+    rows: &[Vec<String>],
+    profile: &StatementProfile,
+    currency: &Currency,
+    account_id: Uuid,
+) -> Result<StatementRead> {
+    let Some(header_cells) = rows.get(profile.skip_rows) else {
+        return Err(IngestError::Csv(
+            "file Excel không có dòng tiêu đề (kiểm tra skip_rows)".into(),
+        ));
+    };
+    let header_index = HeaderIndex::new(header_cells);
+
+    let required = [
+        Some(profile.columns.date.as_str()),
+        profile.columns.amount.as_deref(),
+        profile.columns.debit.as_deref(),
+        profile.columns.credit.as_deref(),
+    ];
+    if profile.amount_convention == AmountConvention::DebitCredit
+        && (profile.columns.debit.is_none() || profile.columns.credit.is_none())
+    {
+        return Err(IngestError::Csv(
+            "debit_credit convention requires debit and credit columns".into(),
+        ));
+    }
+    for column in required.iter().flatten() {
+        if !header_index.contains(column) {
+            return Err(IngestError::Csv(format!(
+                "column {column:?} not found in Excel header; available: {:?}",
+                header_cells
+            )));
+        }
+    }
+
+    let mut parsed_rows = Vec::new();
+    let mut errors = Vec::new();
+    for (index, record) in rows.iter().enumerate().skip(profile.skip_rows + 1) {
+        let line = index + 1; // physical 1-based spreadsheet row
+        if record.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
+        match parse_record(record, &header_index, profile, currency, account_id, line) {
+            Ok(Some(row)) => parsed_rows.push(row),
+            Ok(None) => {}
+            Err(message) => errors.push(StatementRowError { line, message }),
+        }
+    }
+
+    Ok(StatementRead {
+        rows: parsed_rows,
+        errors,
+        detected_encoding: "excel",
+    })
+}
+
+fn cell_text(cell: &Data) -> String {
+    match cell {
+        Data::Empty => String::new(),
+        Data::String(value) => value.trim().to_string(),
+        Data::Float(value) => format_number(*value),
+        Data::Int(value) => value.to_string(),
+        Data::Bool(value) => value.to_string(),
+        Data::DateTime(value) => value
+            .as_datetime()
+            .map(|dt| dt.date().to_string())
+            .unwrap_or_else(|| format_number(value.as_f64())),
+        Data::DateTimeIso(value) => value.split(['T', ' ']).next().unwrap_or(value).to_string(),
+        Data::DurationIso(value) => value.clone(),
+        Data::Error(error) => format!("#LỖI({error:?})"),
+    }
+}
+
+fn format_number(value: f64) -> String {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{value:.0}")
+    } else {
+        value.to_string()
+    }
+}
+
 fn parse_record(
-    record: &csv::StringRecord,
+    record: &[String],
     headers: &HeaderIndex,
     profile: &StatementProfile,
     currency: &Currency,
@@ -346,7 +464,7 @@ struct HeaderIndex {
 }
 
 impl HeaderIndex {
-    fn new(headers: &csv::StringRecord) -> Self {
+    fn new(headers: &[String]) -> Self {
         Self {
             columns: headers
                 .iter()
@@ -365,9 +483,12 @@ impl HeaderIndex {
         self.columns.iter().position(|c| *c == name)
     }
 
-    fn get<'a>(&self, record: &'a csv::StringRecord, name: &str) -> Option<&'a str> {
+    fn get<'a>(&self, record: &'a [String], name: &str) -> Option<&'a str> {
         let index = self.index_of(name)?;
-        record.get(index).map(str::trim).filter(|s| !s.is_empty())
+        record
+            .get(index)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -450,6 +571,196 @@ mod tests {
         assert_eq!(read.rows.len(), 1);
         assert_eq!(read.errors.len(), 1);
         assert_eq!(read.errors[0].line, 2);
+    }
+
+    fn stored_zip(files: &[(&str, &str)]) -> Vec<u8> {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &byte in data {
+                crc ^= byte as u32;
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, text) in files {
+            let data = text.as_bytes();
+            let offset = out.len() as u32;
+            let crc = crc32(data);
+            let size = data.len() as u32;
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let central_offset = out.len() as u32;
+        let central_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&central_size.to_le_bytes());
+        out.extend_from_slice(&central_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn xlsx_statement() -> Vec<u8> {
+        let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#;
+        let rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#;
+        let workbook = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheets><sheet name="SaoKe" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+        let workbook_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+        let row = |r: u32, cells: &str| format!(r#"<row r="{r}">{cells}</row>"#);
+        let text = |cell: &str, value: &str| {
+            format!(r#"<c r="{cell}" t="inlineStr"><is><t>{value}</t></is></c>"#)
+        };
+        let number = |cell: &str, value: &str| format!(r#"<c r="{cell}"><v>{value}</v></c>"#);
+        let sheet = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{}{}{}{}{}</sheetData></worksheet>"#,
+            row(1, &text("A1", "Sao ke ACB")),
+            row(
+                2,
+                &[
+                    text("A2", "Ngày"),
+                    text("B2", "Diễn giải"),
+                    text("C2", "Ghi nợ"),
+                    text("D2", "Ghi có"),
+                    text("E2", "Số dư"),
+                    text("F2", "Mã GD"),
+                ]
+                .concat()
+            ),
+            row(
+                3,
+                &[
+                    text("A3", "12/12/2026"),
+                    text("B3", "GRAB RIDE"),
+                    number("C3", "-45000"),
+                    number("E3", "955000"),
+                    text("F3", "FT1"),
+                ]
+                .concat()
+            ),
+            row(
+                4,
+                &[
+                    text("A4", "11/12/2026"),
+                    text("B4", "LUONG"),
+                    number("D4", "10000000"),
+                    number("E4", "1000000"),
+                    text("F4", "FT2"),
+                ]
+                .concat()
+            ),
+            row(
+                5,
+                &[
+                    text("A5", "khong phai ngay"),
+                    text("B5", "BAD"),
+                    number("C5", "1000"),
+                ]
+                .concat()
+            )
+        );
+        stored_zip(&[
+            ("[Content_Types].xml", content_types),
+            ("_rels/.rels", rels),
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", workbook_rels),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ])
+    }
+
+    #[test]
+    fn reads_excel_statement_with_preamble_and_numbers() {
+        let mut profile = profile();
+        profile.skip_rows = 1;
+        let read = read_statement(
+            &xlsx_statement(),
+            &profile,
+            &Currency::vnd(),
+            Uuid::from_u128(1),
+        )
+        .unwrap();
+        assert_eq!(read.detected_encoding, "excel");
+        assert_eq!(read.rows.len(), 2);
+        assert_eq!(read.errors.len(), 1);
+        assert_eq!(read.errors[0].line, 5);
+        assert!(read.errors[0].message.contains("date"));
+        let first = &read.rows[0];
+        assert_eq!(first.line, 3);
+        assert_eq!(first.occurred_date, "2026-12-12");
+        assert_eq!(first.amount_minor, -45_000);
+        assert_eq!(first.balance_after_minor, Some(955_000));
+        assert_eq!(first.description, "GRAB RIDE");
+        assert_eq!(first.reference.as_deref(), Some("FT1"));
+        let second = &read.rows[1];
+        assert_eq!(second.line, 4);
+        assert_eq!(second.amount_minor, 10_000_000);
+        assert_eq!(second.reference.as_deref(), Some("FT2"));
+    }
+
+    #[test]
+    fn excel_date_cell_formats_as_iso_date() {
+        let cell = Data::DateTime(calamine::ExcelDateTime::new(
+            46368.0,
+            calamine::ExcelDateTimeType::DateTime,
+            false,
+        ));
+        assert_eq!(cell_text(&cell), "2026-12-12");
     }
 
     #[test]

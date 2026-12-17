@@ -49,7 +49,9 @@
 
   async function chooseCsv() {
     try {
-      const file = await pickFile([{ name: 'Sao kê CSV', extensions: ['csv', 'txt'] }]);
+      const file = await pickFile([
+        { name: 'Sao kê CSV / Excel', extensions: ['csv', 'txt', 'xlsx', 'xls', 'xlsb', 'ods'] }
+      ]);
       if (file) {
         csvPath = file;
         preview = null;
@@ -81,7 +83,7 @@
       return false;
     }
     if (!csvPath) {
-      error = 'Chọn file sao kê CSV.';
+      error = 'Chọn file sao kê CSV hoặc Excel.';
       return false;
     }
     if (!profilePath) {
@@ -172,7 +174,7 @@
 <section class="panel">
   <h2>Nhập sao kê ngân hàng</h2>
   <div class="sub">
-    Đọc CSV theo profile TOML trong <code>packs/vn/statements/</code>. Luôn xem trước trước khi nhập.
+    Đọc CSV hoặc Excel (.xlsx/.xls/.ods, lấy sheet đầu tiên) theo profile TOML trong <code>packs/vn/statements/</code>. Luôn xem trước trước khi nhập.
   </div>
 
   {#if loading}
@@ -192,7 +194,7 @@
       <div class="field">
         <label for="imp-csv">File sao kê</label>
         <div class="row-flex">
-          <input id="imp-csv" bind:value={csvPath} placeholder="chọn file .csv" />
+          <input id="imp-csv" bind:value={csvPath} placeholder="chọn file .csv / .xlsx" />
           <button class="btn secondary small" onclick={chooseCsv} type="button">Chọn…</button>
         </div>
       </div>
@@ -228,7 +230,7 @@
   <section class="panel">
     <h2>Xem trước</h2>
     <div class="sub">
-      {preview.rows.length} dòng đọc được, {preview.errors.length} lỗi, encoding
+      {preview.rows.length} dòng đọc được, {preview.errors.length} lỗi, định dạng
       <strong>{preview.detectedEncoding}</strong>.
     </div>
     {#if preview.rows.length > 0}

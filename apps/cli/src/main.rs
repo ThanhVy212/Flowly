@@ -134,6 +134,9 @@ enum Command {
         file: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+        /// Tách văn bản thành nhiều tin nhắn và phân tích từng tin (cho tiền).
+        #[arg(long)]
+        batch: bool,
     },
 }
 
@@ -1298,7 +1301,12 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Command::ParseNotification { text, file, json } => {
+        Command::ParseNotification {
+            text,
+            file,
+            json,
+            batch,
+        } => {
             let raw = match (text, file) {
                 (Some(text), None) => text,
                 (None, Some(path)) => fs::read_to_string(&path)
@@ -1306,6 +1314,54 @@ fn run() -> Result<()> {
                 (Some(_), Some(_)) => bail!("chọn một trong hai: --text hoặc --file"),
                 (None, None) => bail!("cần --text \"...\" hoặc --file <path>"),
             };
+            if batch {
+                let items = xu_ingest::parse_notifications(&raw);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&items)?);
+                } else {
+                    let parsed_count = items.iter().filter(|item| item.parsed.is_some()).count();
+                    println!(
+                        "{} tin: {} phân tích được, {} bỏ qua",
+                        items.len(),
+                        parsed_count,
+                        items.len() - parsed_count
+                    );
+                    for item in &items {
+                        match (&item.parsed, &item.error) {
+                            (Some(parsed), _) => {
+                                println!(
+                                    "  dòng {}: {}  {}  {}  {}",
+                                    item.line,
+                                    format_minor(parsed.amount_minor, Currency::VND),
+                                    parsed.occurred_date.as_deref().unwrap_or("(không ngày)"),
+                                    parsed.note,
+                                    parsed
+                                        .last4
+                                        .as_deref()
+                                        .map(|last4| format!("…{last4}"))
+                                        .unwrap_or_default()
+                                );
+                                for warning in &parsed.warnings {
+                                    if warning.contains("nhiều số tiền")
+                                        || warning.contains("tạm tính")
+                                    {
+                                        println!("    lưu ý: {warning}");
+                                    }
+                                }
+                            }
+                            (None, error) => {
+                                println!(
+                                    "  dòng {}: BỎ QUA — {} — {}",
+                                    item.line,
+                                    error.as_deref().unwrap_or("không rõ"),
+                                    item.raw
+                                );
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
             let parsed = xu_ingest::parse_notification(&raw)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&parsed)?);

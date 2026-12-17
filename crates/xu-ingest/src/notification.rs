@@ -122,7 +122,6 @@ pub fn parse_notification(text: &str) -> Result<ParsedNotification> {
             value,
             direction,
             hinted,
-            span,
         });
     }
 
@@ -177,11 +176,87 @@ pub fn parse_notification(text: &str) -> Result<ParsedNotification> {
     })
 }
 
+/// One message from a pasted block of notifications (M1 batch paste).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationBatchItem {
+    /// 1-based line number in the pasted text where this message starts.
+    pub line: usize,
+    /// Flattened original text for the preview table.
+    pub raw: String,
+    /// Present when the message yielded a suggestion.
+    pub parsed: Option<ParsedNotification>,
+    /// Present when the message was rejected.
+    pub error: Option<String>,
+}
+
+/// Split pasted text into individual messages and parse each one.
+///
+/// Messages are separated by blank lines. Inside one paragraph, if **every**
+/// non-empty line parses on its own (a list of one-line SMS/app notifications),
+/// each line becomes a separate item; otherwise the paragraph is parsed as one
+/// multi-line notification. Rejected items stay in the result so the preview
+/// can show what was not understood.
+pub fn parse_notifications(text: &str) -> Vec<NotificationBatchItem> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut messages: Vec<(usize, String)> = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        while index < lines.len() && lines[index].trim().is_empty() {
+            index += 1;
+        }
+        if index >= lines.len() {
+            break;
+        }
+        let start = index;
+        let mut block = Vec::new();
+        while index < lines.len() && !lines[index].trim().is_empty() {
+            block.push(lines[index].trim());
+            index += 1;
+        }
+        let split_lines =
+            block.len() > 1 && block.iter().all(|line| parse_notification(line).is_ok());
+        if split_lines {
+            for (offset, line) in block.iter().enumerate() {
+                messages.push((start + offset + 1, (*line).to_string()));
+            }
+        } else {
+            messages.push((start + 1, block.join("\n")));
+        }
+    }
+
+    messages
+        .into_iter()
+        .map(|(line, raw)| match parse_notification(&raw) {
+            Ok(parsed) => NotificationBatchItem {
+                line,
+                raw: preview_raw(&raw),
+                parsed: Some(parsed),
+                error: None,
+            },
+            Err(err) => NotificationBatchItem {
+                line,
+                raw: preview_raw(&raw),
+                parsed: None,
+                error: Some(err.to_string()),
+            },
+        })
+        .collect()
+}
+
+fn preview_raw(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > 160 {
+        format!("{}…", flat.chars().take(160).collect::<String>())
+    } else {
+        flat
+    }
+}
+
 struct Candidate {
     value: i64,
     direction: Direction,
     hinted: bool,
-    span: std::ops::Range<usize>,
 }
 
 struct SpanValue<T> {
@@ -560,5 +635,72 @@ mod tests {
         assert_eq!(parsed.last4.as_deref(), Some("9999"));
         assert!(parsed.occurred_date.is_none());
         assert!(parsed.warnings.iter().any(|w| w.contains("ngày")));
+    }
+
+    #[test]
+    fn batch_splits_blank_line_separated_messages() {
+        let text = "MB Bank: TK 1234 vừa ghi nợ -45.000VND lúc 12/12/2026 08:30. ND: GRAB* RIDE. Số dư: 1.234.567VND\n\n\
+                    Techcombank: TK *5678 + 2.500.000 VND. ND: NHAN LUONG. So du: 5.000.000 VND\n";
+        let items = parse_notifications(text);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].line, 1);
+        assert_eq!(items[0].parsed.as_ref().unwrap().amount_minor, -45_000);
+        assert_eq!(items[1].line, 3);
+        assert_eq!(items[1].parsed.as_ref().unwrap().amount_minor, 2_500_000);
+        assert!(items.iter().all(|item| item.error.is_none()));
+    }
+
+    #[test]
+    fn batch_splits_one_line_messages_without_blank_lines() {
+        let text = "TK 1234 -45.000VND 12/12/2026 ND: GRAB\n\
+                    TK 1234 -89.000VND 13/12/2026 ND: SHOPEE\n\
+                    TK 1234 +100.000VND 14/12/2026 ND: HOAN TIEN";
+        let items = parse_notifications(text);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].line, 1);
+        assert_eq!(items[0].parsed.as_ref().unwrap().note, "GRAB");
+        assert_eq!(items[1].line, 2);
+        assert_eq!(items[1].parsed.as_ref().unwrap().amount_minor, -89_000);
+        assert_eq!(items[2].line, 3);
+        assert_eq!(items[2].parsed.as_ref().unwrap().amount_minor, 100_000);
+    }
+
+    #[test]
+    fn batch_keeps_multiline_notification_together() {
+        let text = "Bạn vừa thanh toán 89.000đ tại SHOPEE\n\
+                    Số dư khả dụng: 2.111.000đ\n\
+                    12/12/2026 09:15";
+        let items = parse_notifications(text);
+        assert_eq!(items.len(), 1);
+        let parsed = items[0].parsed.as_ref().unwrap();
+        assert_eq!(parsed.amount_minor, -89_000);
+        assert_eq!(parsed.note, "SHOPEE");
+        assert_eq!(parsed.balance_after_minor, Some(2_111_000));
+        assert_eq!(parsed.occurred_date.as_deref(), Some("2026-12-12"));
+    }
+
+    #[test]
+    fn batch_reports_rejected_items_and_empty_input() {
+        let items = parse_notifications(
+            "TK 1234 -45.000VND 12/12/2026 ND: GRAB\n\nNgân hàng thông báo bảo trì hệ thống.",
+        );
+        assert_eq!(items.len(), 2);
+        assert!(items[0].parsed.is_some());
+        assert!(items[1].parsed.is_none());
+        assert!(items[1].error.as_deref().unwrap().contains("số tiền"));
+        assert_eq!(items[1].line, 3);
+        assert!(parse_notifications("   \n\n").is_empty());
+        assert_eq!(parse_notifications("  \r\n  ").len(), 0);
+    }
+
+    #[test]
+    fn batch_joined_single_message_with_hint_line() {
+        // A single SMS whose second line is just a date must not split into a
+        // parsed item plus a rejected item.
+        let items = parse_notifications("TK 1234 -45.000VND ND: GRAB\n12/12/2026");
+        assert_eq!(items.len(), 1);
+        let parsed = items[0].parsed.as_ref().unwrap();
+        assert_eq!(parsed.amount_minor, -45_000);
+        assert_eq!(parsed.occurred_date.as_deref(), Some("2026-12-12"));
     }
 }

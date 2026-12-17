@@ -1,6 +1,6 @@
 # Kế hoạch nhập liệu thủ công trước (M1 → M4)
 
-Cập nhật: 2026-12-16. Thay cho giả định "tự động đọc email MB" trong plan-v3 §4.
+Cập nhật: 2026-12-17. Thay cho giả định "tự động đọc email MB" trong plan-v3 §4.
 
 ## 1. Vì sao thủ công trước
 
@@ -20,7 +20,7 @@ Cập nhật: 2026-12-16. Thay cho giả định "tự động đọc email MB" 
 4. Mỗi tháng đo **thời gian nhập** và **độ phủ**; vượt ngưỡng thì cắt phạm vi,
    không thêm cơ chế rủi ro.
 
-## 2. M1 — Nhập tay & dán thông báo (đang làm)
+## 2. M1 — Nhập tay & dán thông báo (xong phần lõi)
 
 Đã có:
 
@@ -44,9 +44,13 @@ Cập nhật: 2026-12-16. Thay cho giả định "tự động đọc email MB" 
 - [x] Sửa lỗi form: `addTransaction` luôn gửi `reimbursable` (trước đây lưu
       giao dịch không phải doanh nghiệp bị Tauri báo thiếu key).
 
-Còn làm trong M1:
-
-- [ ] Dán nhiều dòng (sao kê dạng text) → xem trước từng dòng rồi nhập hàng loạt.
+- [x] **Dán nhiều tin nhắn** (mỗi tin cách nhau dòng trống; nếu mọi dòng
+      trong một khối đều tự phân tích được thì coi mỗi dòng là một tin): xem
+      trước bảng từng dòng (ngày, số tiền, nội dung, 4 số cuối), dòng không
+      đọc được giữ lại kèm lỗi và lý do, dòng trùng bị đánh dấu đỏ và bỏ chọn,
+      bấm **Nhập N giao dịch (chờ duyệt)** để tạo hàng loạt `pending`; sửa ô
+      dán là xoá bảng xem trước. CLI: `xu parse-notification --batch --text
+      "..." [--json]`. Chỉ nhập VND (tài khoản VND).
 
 ## 3. M2 — Sao kê tải từ Internet Banking
 
@@ -57,7 +61,11 @@ Hiện có:
 
 Còn làm:
 
-- [ ] **Excel `.xlsx`** bằng `calamine` (nhiều ngân hàng chỉ cho Excel).
+- [x] **Excel `.xlsx`** (cũng nhận `.xls/.xlsb/.ods`) bằng `calamine`: nhận
+      diện theo magic bytes (ZIP/OLE), đọc **sheet đầu tiên**, dòng tiêu đề ở
+      `skip_rows`, ô ngày kiểu Excel → `yyyy-mm-dd`, số → chuỗi; cùng profile
+      TOML và fingerprint chống trùng như CSV. Đã chạy CLI + UI với file
+      `.xlsx` tổng hợp (2 dòng mới, 1 lỗi ngày; nhập lại 0 mới/2 trùng).
 - [ ] **PDF sao kê**: trích bảng text trước; OCR từng trang là phương án cuối.
 - [ ] UI map cột: chọn file → hiện 5 dòng đầu → chọn cột ngày/số tiền/nội dung/
       số dư → lưu thành profile mới.

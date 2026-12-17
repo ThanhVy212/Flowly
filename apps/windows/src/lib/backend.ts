@@ -9,6 +9,7 @@ import type {
   CategoryDto,
   ImportPreviewDto,
   ImportReportDto,
+  NotificationBatchItemDto,
   ParsedNotificationDto,
   ReceiptFieldsDto,
   StatusDto,
@@ -171,6 +172,10 @@ export async function readReceipt(path: string): Promise<ReceiptFieldsDto> {
 
 export async function parseNotification(text: string): Promise<ParsedNotificationDto> {
   return call<ParsedNotificationDto>('parse_notification', { text });
+}
+
+export async function parseNotifications(text: string): Promise<NotificationBatchItemDto[]> {
+  return call<NotificationBatchItemDto[]>('parse_notifications', { text });
 }
 
 export async function pickFile(

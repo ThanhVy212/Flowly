@@ -1068,6 +1068,11 @@ fn parse_notification(text: String) -> std::result::Result<xu_ingest::ParsedNoti
     parse_bank_notification(&text).map_err(|error| format!("{error:#}"))
 }
 
+#[tauri::command]
+fn parse_notifications(text: String) -> Vec<xu_ingest::NotificationBatchItem> {
+    xu_ingest::parse_notifications(&text)
+}
+
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -1095,6 +1100,7 @@ pub fn run() {
             import_statement,
             read_receipt,
             parse_notification,
+            parse_notifications,
             create_backup
         ])
         .run(tauri::generate_context!())

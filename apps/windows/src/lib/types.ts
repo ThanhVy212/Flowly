@@ -180,6 +180,13 @@ export interface ParsedNotificationDto {
   warnings: string[];
 }
 
+export interface NotificationBatchItemDto {
+  line: number;
+  raw: string;
+  parsed: ParsedNotificationDto | null;
+  error: string | null;
+}
+
 export interface BackupInfoDto {
   createdAt: string;
   transactionCount: number;

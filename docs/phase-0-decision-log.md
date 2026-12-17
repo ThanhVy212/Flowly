@@ -262,6 +262,14 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   **hoàn tác giao dịch vừa lưu** (xoá mềm + điền lại form). Sửa thêm lỗi
   `addTransaction` không gửi `reimbursable` khi lưu giao dịch không phải doanh
   nghiệp (Tauri báo thiếu key).
+- **Dán nhiều tin** (M1): tách theo dòng trống; nếu mọi dòng trong khối tự phân
+  tích được thì mỗi dòng là một tin; bảng xem trước có checkbox, dòng lỗi giữ
+  kèm lý do, dòng trùng (đã có trong DB hoặc trùng tin khác cùng lần dán) bị
+  đánh dấu và bỏ chọn; nhập hàng loạt tạo `pending`. CLI thêm `--batch`.
+- **Sao kê Excel** (M2 bước 1): dùng `calamine` (feature `dates`), nhận diện
+  file theo magic bytes (ZIP/OLE), đọc **sheet đầu tiên**, `skip_rows` như CSV;
+  ô ngày Excel → `yyyy-mm-dd`; dùng lại profile TOML + fingerprint. PDF vẫn
+  chưa làm (chờ mẫu thật).
 
 ## Quyết định còn mở
 
