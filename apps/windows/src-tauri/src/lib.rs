@@ -166,6 +166,25 @@ struct AccountDto {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct DriftPendingDto {
+    id: String,
+    occurred_date: String,
+    note: Option<String>,
+    amount_minor: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatementGapDto {
+    from_date: String,
+    to_date: String,
+    from_balance_minor: i64,
+    to_balance_minor: i64,
+    missing_minor: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CheckpointDriftDto {
     account_id: String,
     name: String,
@@ -174,6 +193,9 @@ struct CheckpointDriftDto {
     checkpoint_minor: i64,
     computed_minor: i64,
     delta_minor: i64,
+    pending_rows: Vec<DriftPendingDto>,
+    pending_sum_minor: i64,
+    gaps: Vec<StatementGapDto>,
 }
 
 #[derive(Serialize)]
@@ -1017,6 +1039,28 @@ fn checkpoints(state: State<'_, AppState>) -> std::result::Result<Vec<Checkpoint
                 checkpoint_minor: row.checkpoint_minor,
                 computed_minor: row.computed_minor,
                 delta_minor: row.delta_minor,
+                pending_rows: row
+                    .pending_rows
+                    .into_iter()
+                    .map(|pending| DriftPendingDto {
+                        id: pending.id.to_string(),
+                        occurred_date: pending.occurred_date,
+                        note: pending.note,
+                        amount_minor: pending.amount_minor,
+                    })
+                    .collect(),
+                pending_sum_minor: row.pending_sum_minor,
+                gaps: row
+                    .gaps
+                    .into_iter()
+                    .map(|gap| StatementGapDto {
+                        from_date: gap.from_date,
+                        to_date: gap.to_date,
+                        from_balance_minor: gap.from_balance_minor,
+                        to_balance_minor: gap.to_balance_minor,
+                        missing_minor: gap.missing_minor,
+                    })
+                    .collect(),
             })
             .collect())
     })

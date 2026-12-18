@@ -928,6 +928,42 @@ fn run() -> Result<()> {
                             format_minor(row.delta_minor, &row.currency),
                             flag
                         );
+                        if row.delta_minor != 0 && !row.pending_rows.is_empty() {
+                            println!(
+                                "  chờ duyệt ≤ {}: {} giao dịch, tổng {}",
+                                row.as_of,
+                                row.pending_rows.len(),
+                                format_signed_minor(row.pending_sum_minor, &row.currency)
+                            );
+                            for pending in &row.pending_rows {
+                                println!(
+                                    "    {}  {}  {}",
+                                    pending.occurred_date,
+                                    format_signed_minor(pending.amount_minor, &row.currency),
+                                    pending.note.as_deref().unwrap_or("(không ghi chú)")
+                                );
+                            }
+                            println!(
+                                "  nếu duyệt hết, lệch còn {}",
+                                format_signed_minor(
+                                    row.delta_minor.saturating_add(row.pending_sum_minor),
+                                    &row.currency
+                                )
+                            );
+                        }
+                        for gap in &row.gaps {
+                            if row.delta_minor == 0 {
+                                continue;
+                            }
+                            println!(
+                                "  nghi thiếu dòng sao kê giữa {} và {}: thiếu {} (số dư sau GD {} → {})",
+                                gap.from_date,
+                                gap.to_date,
+                                format_signed_minor(gap.missing_minor, &row.currency),
+                                format_minor(gap.from_balance_minor, &row.currency),
+                                format_minor(gap.to_balance_minor, &row.currency)
+                            );
+                        }
                     }
                 }
             }
@@ -1618,6 +1654,17 @@ fn format_minor(minor: i64, currency: &str) -> String {
     match Currency::new(currency) {
         Ok(currency) => Money::new(minor, currency).display(),
         Err(_) => format!("{minor} {currency}"),
+    }
+}
+
+fn format_signed_minor(minor: i64, currency: &str) -> String {
+    let text = format_minor(minor.abs(), currency);
+    if minor < 0 {
+        format!("-{text}")
+    } else if minor > 0 {
+        format!("+{text}")
+    } else {
+        text
     }
 }
 

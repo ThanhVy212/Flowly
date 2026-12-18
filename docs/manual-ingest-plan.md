@@ -86,7 +86,14 @@ Còn làm:
       cuối kỳ cũ không bị lệch khi nhập giao dịch tháng sau. Đã chạy UI thật:
       khớp 0 ₫ → sửa sai thành +302.000 ₫ → sửa lại khớp; CLI `report drift` đọc
       cùng DB khớp.
-- [ ] **Drift chi tiết**: gợi ý giao dịch thiếu/chưa duyệt (hiện chỉ báo chênh).
+- [x] **Drift chi tiết** (dưới bảng đối soát, mỗi tài khoản đang lệch): liệt kê
+      giao dịch **chờ duyệt** có ngày ≤ ngày checkpoint (tổng, và "nếu duyệt hết
+      sẽ khớp" / "lệch còn bao nhiêu"); cảnh báo **nghi thiếu dòng sao kê** khi
+      chuỗi số dư sau giao dịch của các dòng đã import bị đứt, kèm số tiền thiếu
+      (âm = thiếu khoản chi). `xu report drift` in cùng chi tiết. Đã chạy UI thật:
+      Ví thử lệch +50.000 ₫ do 1 khoản chờ duyệt -50.000 ₫ → "Nếu duyệt hết sẽ
+      khớp"; Thẻ Visa lệch +55.000 ₫ kèm cảnh báo thiếu -55.000 ₫ giữa 02/12 và
+      04/12 (số dư sau GD 9.955.000 → 9.800.000 ₫).
 - [ ] Chỉ số **độ phủ tháng**: số giao dịch nhập / số dòng sao kê; thời gian nhập.
 - [ ] Hàng đợi **chưa phân loại** + nhắc phân loại trước khi xuất báo cáo.
 

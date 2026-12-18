@@ -255,8 +255,7 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   + Optional features → OCR; kiểm tra lại bằng `xu ocr --languages` (hiện máy
   có `en-US`, `zh-Hans-CN`, chưa có `vi-VN`).
 - Chưa làm (theo kế hoạch M1–M4): PDF sao kê, bảng map thẻ ↔ tài khoản,
-  checklist đầu tháng, drift chi tiết (gợi ý giao dịch thiếu), độ phủ tháng, OCR
-  lịch sử MoMo.
+  checklist đầu tháng, độ phủ tháng, hàng đợi chưa phân loại, OCR lịch sử MoMo.
 - Đã bổ sung tiếp trong M1 (đã bấm thử UI thật): **cảnh báo trùng mềm** (cùng
   tài khoản/số tiền/ngày ±1/nội dung; lần bấm đầu chỉ cảnh báo, lần sau mới lưu),
   **gợi ý danh mục** theo lịch sử khi rời ô Nội dung (bấm để điền, không tự gán),
@@ -281,6 +280,13 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   số dư thực tế theo ngày, bảng Sao kê / Sổ app / Lệch / Khớp). `checkpoint_drift`
   giờ chỉ tính giao dịch đã duyệt có ngày ≤ ngày checkpoint (checkpoint cuối kỳ
   không bị lệch khi nhập tháng sau). Đã bấm thử UI thật + đối chiếu CLI.
+- **Drift chi tiết** (M3): khối chi tiết dưới bảng đối soát cho tài khoản lệch —
+  giao dịch chờ duyệt ≤ ngày checkpoint (tổng, "nếu duyệt hết sẽ khớp" / còn
+  lệch bao nhiêu, link Duyệt ngay) và cảnh báo nghi thiếu dòng sao kê khi chuỗi
+  số dư sau giao dịch của các dòng import bị đứt (kèm số tiền thiếu). `xu report
+  drift` in cùng chi tiết. Chạy thật UI: Ví thử +50.000 ₫ khớp sau khi duyệt
+  khoản chờ −50.000 ₫; Thẻ Visa +55.000 ₫ cảnh báo thiếu −55.000 ₫ giữa 02/12 và
+  04/12.
 
 ## Quyết định còn mở
 

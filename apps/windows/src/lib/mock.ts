@@ -201,7 +201,10 @@ export function demoCheckpoints(): CheckpointDriftDto[] {
       asOf: todayIso(),
       checkpointMinor: 1_255_000,
       computedMinor: 1_255_000,
-      deltaMinor: 0
+      deltaMinor: 0,
+      pendingRows: [],
+      pendingSumMinor: 0,
+      gaps: []
     },
     {
       accountId: 'demo-momo',
@@ -210,7 +213,17 @@ export function demoCheckpoints(): CheckpointDriftDto[] {
       asOf: todayIso(),
       checkpointMinor: 150_000,
       computedMinor: 200_000,
-      deltaMinor: 50_000
+      deltaMinor: 50_000,
+      pendingRows: [
+        {
+          id: 'demo-pending-momo',
+          occurredDate: todayIso(),
+          note: 'Cà phê chờ duyệt',
+          amountMinor: -50_000
+        }
+      ],
+      pendingSumMinor: -50_000,
+      gaps: []
     }
   ];
 }

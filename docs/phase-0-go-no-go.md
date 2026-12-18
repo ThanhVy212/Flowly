@@ -4,7 +4,7 @@ Ngày: 2026-12-13 (cập nhật 2026-12-14: khung UI Tauri 2 chạy thật bằn
 2026-12-15: schema v2 phân loại cá nhân/doanh nghiệp, báo cáo kế toán, thanh tiêu
 đề tự vẽ; 2026-12-16: OCR hóa đơn bằng Windows.Media.Ocr, bỏ giả định email MB;
 2026-12-17: dán nhiều tin nhắn, đọc sao kê Excel `.xlsx`;
-2026-12-18: map cột sao kê → profile TOML, đối soát số dư + drift trên UI).
+2026-12-18: map cột sao kê → profile TOML, đối soát số dư + drift chi tiết trên UI).
 Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
 
 ## 1. Kết luận
@@ -29,7 +29,7 @@ bởi kiến trúc.
 
 ## 2. Đã chứng minh (có thể kiểm tra lại)
 
-### 2.1 Test tự động — 93 test (92 nếu chưa có ảnh hóa đơn thật)
+### 2.1 Test tự động — 94 test (93 nếu chưa có ảnh hóa đơn thật)
 
 | Crate | Nội dung | Số test |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ bởi kiến trúc.
 | `xu-storage` | schema/migration v1→v2, CRUD, op-log, import, dedup, transfer, merge, checkpoint, scope | 12 |
 | `xu-ingest` | số tiền VN, CSV debit/credit/signed + skip_rows + cp1258, Excel `.xlsx` (calamine), template email, dán tin nhắn đơn + nhiều tin, đọc dòng đầu + lưu profile TOML | 30 |
 | `xu-categorize` | bỏ dấu, chuẩn hóa merchant, luật ưu tiên | 6 |
-| `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift theo ngày, tách cá nhân/doanh nghiệp + CSV kế toán | 8 |
+| `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift theo ngày + chi tiết (chờ duyệt, đứt chuỗi số dư), tách cá nhân/doanh nghiệp + CSV kế toán | 9 |
 | `xu-backup` | roundtrip, sai mật khẩu, sửa file, backup cũ | 4 |
 | `xu-ocr` | tiền VN, ngày, tổng/VAT, nhãn bị OCR méo, smoke test 10 ảnh thật | 8 + 1 |
 
@@ -267,6 +267,25 @@ cargo test -p xu-ocr
   sửa thành 129.000.000 ₫ → Lệch +302.000 ₫ ("Lệch — kiểm tra"); nhập lại
   129.302.000 ₫ → Khớp. `xu report drift` đọc cùng DB: `129.302.000 ₫ …
   lệch 0 ₫ [khớp]`.
+
+### 2.12 Drift chi tiết: giao dịch chờ duyệt + nghi thiếu dòng sao kê (đã chạy UI + CLI thật)
+
+- `CheckpointDrift` có thêm `pending_rows` / `pending_sum_minor` (giao dịch
+  `pending` có ngày ≤ ngày checkpoint) và `gaps` (đứt chuỗi số dư sau giao dịch
+  của các dòng đã import có `balance_after_minor`). Test mới
+  `checkpoint_drift_lists_statement_chain_gaps`: chuỗi 01/12 +10.000.000 →
+  02/12 −45.000 (9.955.000) → 04/12 −100.000 (9.800.000, đáng lẽ 9.855.000) →
+  05/12 +200.000 (10.000.000) sinh đúng 1 gap `missing_minor = -55.000`; giao
+  dịch chờ duyệt sau ngày checkpoint không lọt vào; test cũ kiểm thêm pending
+  −999.000 được gợi ý.
+- Panel **Đối soát số dư** hiện khối chi tiết dưới bảng cho từng tài khoản lệch:
+  danh sách khoản chờ duyệt kèm tổng, câu "Nếu duyệt hết sẽ khớp" (có link Duyệt
+  ngay) hoặc "lệch còn … — vẫn cần kiểm tra thêm"; cảnh báo "Nghi thiếu dòng sao
+  kê" kèm khoảng ngày, số tiền thiếu và số dư trước/sau.
+- Chạy thật UI: **Ví thử** lệch +50.000 ₫, 1 khoản chờ duyệt −50.000 ₫ →
+  "Nếu duyệt hết sẽ khớp"; **Thẻ Visa** lệch +55.000 ₫, không có khoản chờ duyệt,
+  cảnh báo thiếu −55.000 ₫ giữa 02/12 và 04/12 (9.955.000 → 9.800.000 ₫).
+  `xu report drift` in cùng chi tiết; tài khoản khớp (MB Bank) không in chi tiết.
 
 ## 3. Chưa chứng minh (và vì sao)
 

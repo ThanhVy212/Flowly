@@ -57,6 +57,29 @@ pub struct MonthlyPoint {
     pub net_minor: i64,
 }
 
+/// A pending row dated on/before the checkpoint date: approving it would
+/// change the computed balance, so it is the first suspect when drift != 0.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct DriftPendingRow {
+    pub id: Uuid,
+    pub occurred_date: String,
+    pub note: Option<String>,
+    pub amount_minor: i64,
+}
+
+/// Break in the running-balance chain of imported statement rows (rows with
+/// `balance_after_minor`). `missing_minor` is the net amount that must sit
+/// between the two dates for the statement's own balances to add up; its sign
+/// matches a transaction that is absent (negative = missing expense).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct StatementChainGap {
+    pub from_date: String,
+    pub to_date: String,
+    pub from_balance_minor: i64,
+    pub to_balance_minor: i64,
+    pub missing_minor: i64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct CheckpointDrift {
     pub account_id: Uuid,
@@ -66,6 +89,9 @@ pub struct CheckpointDrift {
     pub checkpoint_minor: i64,
     pub computed_minor: i64,
     pub delta_minor: i64,
+    pub pending_rows: Vec<DriftPendingRow>,
+    pub pending_sum_minor: i64,
+    pub gaps: Vec<StatementChainGap>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -284,9 +310,87 @@ pub fn checkpoint_drift(conn: &Connection, ledger_id: Uuid) -> Result<Vec<Checkp
             checkpoint_minor: checkpoint,
             computed_minor: computed,
             delta_minor: computed - checkpoint,
+            pending_rows: Vec::new(),
+            pending_sum_minor: 0,
+            gaps: Vec::new(),
+        })
+    })?;
+    let mut out: Vec<CheckpointDrift> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+    for row in &mut out {
+        row.pending_rows = pending_rows_up_to(conn, row.account_id, &row.as_of)?;
+        row.pending_sum_minor = row.pending_rows.iter().map(|item| item.amount_minor).sum();
+        row.gaps = statement_chain_gaps(conn, row.account_id, &row.as_of)?;
+    }
+    Ok(out)
+}
+
+/// Pending rows that would enter the balance if approved, dated up to `as_of`.
+fn pending_rows_up_to(
+    conn: &Connection,
+    account_id: Uuid,
+    as_of: &str,
+) -> Result<Vec<DriftPendingRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, occurred_date, note, amount_minor
+         FROM transactions
+         WHERE account_id = ?1 AND status = 'pending' AND deleted_at IS NULL
+           AND merged_into_id IS NULL AND occurred_date <= ?2
+         ORDER BY occurred_date, id",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![account_id.to_string(), as_of], |row| {
+        Ok(DriftPendingRow {
+            id: parse_uuid(row.get::<_, String>(0)?)?,
+            occurred_date: row.get(1)?,
+            note: row.get(2)?,
+            amount_minor: row.get(3)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// Consecutive imported rows (date, then insertion order) should satisfy
+/// `prev.balance_after + row.amount == row.balance_after`. Where they do not,
+/// the statement itself is missing rows (or rows failed/were removed). The
+/// gap's signed difference is the net amount of the missing rows.
+fn statement_chain_gaps(
+    conn: &Connection,
+    account_id: Uuid,
+    as_of: &str,
+) -> Result<Vec<StatementChainGap>> {
+    let mut stmt = conn.prepare(
+        "SELECT occurred_date, amount_minor, balance_after_minor
+         FROM transactions
+         WHERE account_id = ?1 AND deleted_at IS NULL AND merged_into_id IS NULL
+           AND import_batch_id IS NOT NULL AND balance_after_minor IS NOT NULL
+           AND occurred_date <= ?2
+         ORDER BY occurred_date, id",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![account_id.to_string(), as_of], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut gaps = Vec::new();
+    let mut previous: Option<(String, i64)> = None;
+    for row in rows {
+        let (date, amount_minor, balance_after_minor) = row?;
+        if let Some((prev_date, prev_balance)) = &previous {
+            let expected = prev_balance.saturating_add(amount_minor);
+            if expected != balance_after_minor {
+                gaps.push(StatementChainGap {
+                    from_date: prev_date.clone(),
+                    to_date: date.clone(),
+                    from_balance_minor: *prev_balance,
+                    to_balance_minor: balance_after_minor,
+                    missing_minor: balance_after_minor.saturating_sub(expected),
+                });
+            }
+        }
+        previous = Some((date, balance_after_minor));
+    }
+    Ok(gaps)
 }
 
 /// Rows still awaiting review, newest first; used by `xu pending`.
@@ -709,6 +813,103 @@ mod tests {
         .unwrap();
         let drift = checkpoint_drift(db.conn(), ledger).unwrap();
         assert_eq!(drift[0].delta_minor, 800_000);
+        // The pending -999.000 row is dated before the checkpoint, so it is
+        // offered as the first explanation for the drift.
+        assert_eq!(drift[0].pending_rows.len(), 1);
+        assert_eq!(drift[0].pending_rows[0].amount_minor, -999_000);
+        assert_eq!(drift[0].pending_rows[0].occurred_date, "2026-12-06");
+        assert_eq!(drift[0].pending_sum_minor, -999_000);
+        assert!(drift[0].gaps.is_empty());
+    }
+
+    #[test]
+    fn checkpoint_drift_lists_statement_chain_gaps() {
+        use xu_domain::transaction::Source;
+
+        let (db, ledger, _) = fixture();
+        // Separate account so the fixture's manual rows do not interfere.
+        let card = db
+            .create_account(
+                ledger,
+                NewAccount {
+                    name: "Thẻ tín dụng".into(),
+                    account_type: AccountType::CreditCard,
+                    currency: "VND".into(),
+                    opening_balance_minor: 1_000_000,
+                    opening_date: "2026-12-01".into(),
+                    institution: None,
+                    last4: None,
+                },
+            )
+            .unwrap();
+        let batch = db
+            .create_import_batch(
+                ledger,
+                xu_storage::NewImportBatch {
+                    account_id: card.id,
+                    source: "import".into(),
+                    file_name: Some("sao-ke.csv".into()),
+                    file_hash: "hash".into(),
+                    profile_id: None,
+                },
+            )
+            .unwrap();
+        for (fingerprint, amount, balance, date) in [
+            ("f1", 10_000_000, 10_000_000, "2026-12-01"),
+            ("f2", -45_000, 9_955_000, "2026-12-02"),
+            // Statement jumps: 9.955.000 - 100.000 = 9.855.000, not 9.800.000.
+            ("f3", -100_000, 9_800_000, "2026-12-04"),
+            ("f4", 200_000, 10_000_000, "2026-12-05"),
+            // A later pending imported row must not leak into an older checkpoint.
+            ("f5", -50_000, 9_950_000, "2026-12-06"),
+        ] {
+            let mut new = NewTransaction::new(card.id, amount)
+                .occurred_date(date)
+                .source(Source::Import)
+                .import_batch(batch)
+                .import_fingerprint(fingerprint)
+                .balance_after(balance);
+            if fingerprint != "f5" {
+                new = new.status(Status::Confirmed);
+            }
+            db.create_transaction(ledger, new).unwrap();
+        }
+        // Pending manual row dated after the checkpoint is not suggested either.
+        db.create_transaction(
+            ledger,
+            NewTransaction::new(card.id, -77_000)
+                .occurred_date("2026-12-08")
+                .status(Status::Pending),
+        )
+        .unwrap();
+
+        db.insert_checkpoint(
+            ledger,
+            xu_storage::NewCheckpoint {
+                account_id: card.id,
+                as_of: "2026-12-05".into(),
+                balance_minor: 10_000_000,
+                currency: "VND".into(),
+                source: "statement".into(),
+                import_batch_id: None,
+            },
+        )
+        .unwrap();
+        let drift = checkpoint_drift(db.conn(), ledger).unwrap();
+        let row = drift
+            .iter()
+            .find(|item| item.account_id == card.id)
+            .unwrap();
+        // Opening 1.000.000 + 10.000.000 - 45.000 - 100.000 + 200.000.
+        assert_eq!(row.computed_minor, 11_055_000);
+        assert_eq!(row.delta_minor, 1_055_000);
+        assert!(row.pending_rows.is_empty());
+        assert_eq!(row.gaps.len(), 1);
+        assert_eq!(row.gaps[0].from_date, "2026-12-02");
+        assert_eq!(row.gaps[0].to_date, "2026-12-04");
+        assert_eq!(row.gaps[0].from_balance_minor, 9_955_000);
+        assert_eq!(row.gaps[0].to_balance_minor, 9_800_000);
+        assert_eq!(row.gaps[0].missing_minor, -55_000);
     }
 
     #[test]

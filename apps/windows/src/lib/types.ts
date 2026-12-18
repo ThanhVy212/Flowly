@@ -8,6 +8,21 @@ export interface AccountDto {
   pendingCount: number;
 }
 
+export interface DriftPendingDto {
+  id: string;
+  occurredDate: string;
+  note: string | null;
+  amountMinor: number;
+}
+
+export interface StatementGapDto {
+  fromDate: string;
+  toDate: string;
+  fromBalanceMinor: number;
+  toBalanceMinor: number;
+  missingMinor: number;
+}
+
 export interface CheckpointDriftDto {
   accountId: string;
   name: string;
@@ -16,6 +31,9 @@ export interface CheckpointDriftDto {
   checkpointMinor: number;
   computedMinor: number;
   deltaMinor: number;
+  pendingRows: DriftPendingDto[];
+  pendingSumMinor: number;
+  gaps: StatementGapDto[];
 }
 
 export interface TxnDto {

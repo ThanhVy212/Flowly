@@ -1099,6 +1099,61 @@ code {
   margin-top: 3px;
 }
 
+.drift-detail {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+
+.drift-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.drift-hint {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 6px 0;
+}
+
+.drift-hint strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.drift-hint a {
+  color: var(--brand-strong);
+  font-weight: 500;
+}
+
+.drift-detail table {
+  margin-top: 8px;
+  background: var(--panel);
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+}
+
+.drift-detail th,
+.drift-detail td {
+  padding: 6px 10px;
+}
+
+.drift-gaps {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.drift-gaps li {
+  margin: 4px 0;
+}
+
 .report-toolbar {
   display: flex;
   align-items: flex-end;

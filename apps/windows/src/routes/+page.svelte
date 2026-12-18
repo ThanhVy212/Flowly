@@ -33,6 +33,7 @@
   let cpDate = $state(todayIso());
   let cpBalance = $state('');
   let savingCheckpoint = $state(false);
+  const driftRows = $derived(checkpoints.filter((row) => row.deltaMinor !== 0));
 
   async function load() {
     loading = true;
@@ -368,6 +369,80 @@
         {/each}
       </tbody>
     </table>
+
+    {#each driftRows as row (row.accountId)}
+      {@const afterPending = row.deltaMinor + row.pendingSumMinor}
+      <div class="drift-detail">
+        <div class="drift-head">
+          <strong>{row.name}</strong>
+          <span class="badge flag">Lệch {formatSigned(row.deltaMinor, row.currency)}</span>
+          <span class="muted">đối soát đến hết {formatDate(row.asOf)}</span>
+        </div>
+
+        {#if row.pendingRows.length > 0}
+          <div class="drift-hint">
+            Có {row.pendingRows.length} giao dịch chờ duyệt đến ngày này, tổng {formatSigned(
+              row.pendingSumMinor,
+              row.currency
+            )}.
+            {#if afterPending === 0}
+              <strong>Nếu duyệt hết sẽ khớp.</strong>
+              <a href="/pending">Duyệt ngay →</a>
+            {:else}
+              Nếu duyệt hết, lệch còn {formatSigned(afterPending, row.currency)} — vẫn cần kiểm tra thêm.
+            {/if}
+          </div>
+          <table class="drift-table">
+            <thead>
+              <tr>
+                <th>Ngày</th>
+                <th>Nội dung</th>
+                <th class="num">Số tiền</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each row.pendingRows as pending (pending.id)}
+                <tr>
+                  <td class="muted nowrap">{formatDate(pending.occurredDate)}</td>
+                  <td>{pending.note || '(không ghi chú)'}</td>
+                  <td class="num">{formatSigned(pending.amountMinor, row.currency)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {:else}
+          <div class="drift-hint">Không có giao dịch chờ duyệt nào đến ngày đối soát.</div>
+        {/if}
+
+        {#if row.gaps.length > 0}
+          <div class="drift-hint">
+            Nghi thiếu dòng sao kê — chuỗi số dư sau giao dịch của các dòng đã nhập không khớp
+            (số âm = thiếu khoản chi, số dương = thiếu khoản thu):
+          </div>
+          <ul class="drift-gaps">
+            {#each row.gaps as gap}
+              <li>
+                Giữa {formatDate(gap.fromDate)} và {formatDate(gap.toDate)}: thiếu
+                <strong class:neg={gap.missingMinor < 0} class:pos={gap.missingMinor > 0}>
+                  {formatSigned(gap.missingMinor, row.currency)}
+                </strong>
+                (số dư sau GD {formatMoney(gap.fromBalanceMinor, row.currency)} → {formatMoney(
+                  gap.toBalanceMinor,
+                  row.currency
+                )})
+              </li>
+            {/each}
+          </ul>
+        {/if}
+
+        {#if row.pendingRows.length === 0 && row.gaps.length === 0}
+          <div class="drift-hint">
+            Chưa thấy dấu hiệu tự động. Kiểm tra sao kê ngày {formatDate(row.asOf)} và các giao
+            dịch đã nhập quanh ngày này, hoặc nhập lại số dư đối soát.
+          </div>
+        {/if}
+      </div>
+    {/each}
   {/if}
 </section>
 
