@@ -15,19 +15,19 @@ use tauri::State;
 use uuid::Uuid;
 
 use xu_analytics::{
-    account_balances, business_report, business_report_csv, cashflow, monthly_scope_series,
-    net_worth, pending_summary, scope_split, top_categories,
+    account_balances, business_report, business_report_csv, cashflow, checkpoint_drift,
+    monthly_scope_series, net_worth, pending_summary, scope_split, top_categories,
 };
 use xu_categorize::{RuleInput, build_default_rules, matching_rule};
 use xu_domain::account::AccountType;
 use xu_domain::money::Currency;
-use xu_domain::timeutil::now_local_date_string;
+use xu_domain::timeutil::{date_to_string, now_local_date_string, parse_date};
 use xu_domain::transaction::{ExpenseScope, Status};
 use xu_ingest::amount::parse_amount_minor;
 use xu_ingest::notification::parse_notification as parse_bank_notification;
 use xu_ingest::service::Ingestor;
 use xu_ingest::statement::{AmountConvention, ColumnMap, StatementProfile, read_statement_file};
-use xu_storage::{Db, Ledger, NewAccount, NewTransaction, TxnQuery};
+use xu_storage::{Db, Ledger, NewAccount, NewCheckpoint, NewTransaction, TxnQuery};
 
 const KEY_ENV: &str = "XU_DB_KEY";
 const BACKUP_PASSWORD_MIN: usize = 12;
@@ -162,6 +162,18 @@ struct AccountDto {
     opening_minor: i64,
     balance_minor: i64,
     pending_count: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointDriftDto {
+    account_id: String,
+    name: String,
+    currency: String,
+    as_of: String,
+    checkpoint_minor: i64,
+    computed_minor: i64,
+    delta_minor: i64,
 }
 
 #[derive(Serialize)]
@@ -993,6 +1005,66 @@ fn summary(
 }
 
 #[tauri::command]
+fn checkpoints(state: State<'_, AppState>) -> std::result::Result<Vec<CheckpointDriftDto>, String> {
+    with_db(&state, |db, ledger, _| {
+        Ok(checkpoint_drift(db.conn(), ledger.id)?
+            .into_iter()
+            .map(|row| CheckpointDriftDto {
+                account_id: row.account_id.to_string(),
+                name: row.name,
+                currency: row.currency,
+                as_of: row.as_of,
+                checkpoint_minor: row.checkpoint_minor,
+                computed_minor: row.computed_minor,
+                delta_minor: row.delta_minor,
+            })
+            .collect())
+    })
+}
+
+#[tauri::command]
+fn add_checkpoint(
+    state: State<'_, AppState>,
+    account_id: String,
+    balance: String,
+    date: Option<String>,
+) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let account_id = parse_uuid(&account_id)?;
+        let account = db
+            .get_account(account_id)?
+            .ok_or_else(|| anyhow!("không thấy tài khoản {account_id}"))?;
+        let currency = Currency::new(&account.currency)?;
+        let balance_minor = parse_amount_minor(balance.trim(), &currency)
+            .ok_or_else(|| anyhow!("không đọc được số dư: {balance}"))?;
+        let as_of = match date
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(raw) => {
+                let parsed = parse_date(raw)
+                    .map_err(|error| anyhow!("ngày không hợp lệ ({raw}): {error}"))?;
+                date_to_string(parsed)
+            }
+            None => now_local_date_string(),
+        };
+        db.insert_checkpoint(
+            ledger.id,
+            NewCheckpoint {
+                account_id: account.id,
+                as_of,
+                balance_minor,
+                currency: account.currency.clone(),
+                source: "manual".into(),
+                import_batch_id: None,
+            },
+        )?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
 fn import_preview(
     state: State<'_, AppState>,
     file: String,
@@ -1230,6 +1302,8 @@ pub fn run() {
             business_report_for,
             export_business_report,
             summary,
+            checkpoints,
+            add_checkpoint,
             import_preview,
             import_statement,
             statement_head,

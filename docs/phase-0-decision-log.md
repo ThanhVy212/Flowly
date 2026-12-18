@@ -255,7 +255,8 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   + Optional features → OCR; kiểm tra lại bằng `xu ocr --languages` (hiện máy
   có `en-US`, `zh-Hans-CN`, chưa có `vi-VN`).
 - Chưa làm (theo kế hoạch M1–M4): PDF sao kê, bảng map thẻ ↔ tài khoản,
-  checklist đầu tháng, checkpoint/drift trên UI, OCR lịch sử MoMo.
+  checklist đầu tháng, drift chi tiết (gợi ý giao dịch thiếu), độ phủ tháng, OCR
+  lịch sử MoMo.
 - Đã bổ sung tiếp trong M1 (đã bấm thử UI thật): **cảnh báo trùng mềm** (cùng
   tài khoản/số tiền/ngày ±1/nội dung; lần bấm đầu chỉ cảnh báo, lần sau mới lưu),
   **gợi ý danh mục** theo lịch sử khi rời ô Nội dung (bấm để điền, không tự gán),
@@ -276,6 +277,10 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   Ghi có), Nội dung, Số dư, Mã GD và dấu phân cách CSV; lưu TOML (mặc định
   `%APPDATA%\Flowly\statements\<bank>.toml`) rồi xem trước ngay. CLI đọc lại
   profile vừa lưu được.
+- **Đối soát số dư trên UI** (M3): Tổng quan có panel **Đối soát số dư** (ghi
+  số dư thực tế theo ngày, bảng Sao kê / Sổ app / Lệch / Khớp). `checkpoint_drift`
+  giờ chỉ tính giao dịch đã duyệt có ngày ≤ ngày checkpoint (checkpoint cuối kỳ
+  không bị lệch khi nhập tháng sau). Đã bấm thử UI thật + đối chiếu CLI.
 
 ## Quyết định còn mở
 

@@ -28,7 +28,7 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Đọc email/SMS theo template TOML (full/partial/failed) | Xong engine, template còn **giả thuyết** |
 | Dedup chéo nguồn (merge 1-1, ambiguous → flag) | Xong cho luồng email/SMS |
 | Chuẩn hóa merchant + luật phân loại tiếng Việt | Xong, luật mặc định |
-| Báo cáo: số dư, dòng tiền, top danh mục, theo tháng, lệch checkpoint | Xong |
+| Báo cáo: số dư, dòng tiền, top danh mục, theo tháng, lệch checkpoint + panel **Đối soát số dư** ở Tổng quan | Xong (drift tính theo ngày checkpoint; chưa gợi ý giao dịch thiếu) |
 | Tách chi tiêu cá nhân / doanh nghiệp + báo cáo kế toán CSV | Xong; có test và kiểm chứng qua CLI + UI |
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
@@ -139,6 +139,12 @@ cột)** — đọc 12 dòng đầu của CSV/Excel, hiện chữ cột, tự ch
 Ghi có), Nội dung, Số dư, Mã GD và dấu phân cách CSV; lưu thành TOML (mặc định
 `%APPDATA%\Flowly\statements\`) rồi xem trước ngay. Đã chạy thật với file `.xlsx`
 và `.csv` tổng hợp; CLI đọc lại profile thấy đúng 2 dòng + 1 lỗi ngày.
+
+**Đối soát số dư**: panel cùng tên ở Tổng quan — chọn tài khoản, ngày, nhập số
+dư thực tế trên sao kê; bảng so với số dư sổ app (chỉ tính giao dịch đã duyệt có
+ngày ≤ ngày đối soát), báo Lệch và Khớp/Lệch — kiểm tra. Ghi lại cùng tài khoản
+và ngày là cập nhật đè. Lệnh CLI tương ứng: `xu checkpoint add/list`,
+`xu report drift`.
 
 **OCR hóa đơn**: engine [`crates/xu-ocr`](crates/xu-ocr) dùng `Windows.Media.Ocr`
 có sẵn trong Windows 10/11 — không tải model, không gửi ảnh lên mạng. Nút **Đọc

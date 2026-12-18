@@ -7,6 +7,7 @@ import type {
   BackupInfoDto,
   BusinessReportDto,
   CategoryDto,
+  CheckpointDriftDto,
   ImportPreviewDto,
   ImportReportDto,
   SaveProfileInput,
@@ -85,6 +86,19 @@ export async function addAccount(input: {
   last4?: string;
 }): Promise<AccountDto> {
   return call<AccountDto>('add_account', input);
+}
+
+export async function listCheckpoints(): Promise<CheckpointDriftDto[]> {
+  if (!isTauri) return demo.demoCheckpoints();
+  return call<CheckpointDriftDto[]>('checkpoints');
+}
+
+export async function addCheckpoint(input: {
+  accountId: string;
+  balance: string;
+  date?: string;
+}): Promise<void> {
+  return call<void>('add_checkpoint', input);
 }
 
 export async function addTransaction(input: {

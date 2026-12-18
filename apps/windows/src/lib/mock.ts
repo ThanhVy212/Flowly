@@ -3,6 +3,7 @@ import type {
   AccountDto,
   BusinessReportDto,
   CategoryDto,
+  CheckpointDriftDto,
   StatusDto,
   SummaryDto,
   TxnDto,
@@ -189,6 +190,29 @@ export function demoStatus(): StatusDto {
     backupStale: true,
     lastBackupAt: null
   };
+}
+
+export function demoCheckpoints(): CheckpointDriftDto[] {
+  return [
+    {
+      accountId: 'demo-mb',
+      name: 'MB Bank',
+      currency: 'VND',
+      asOf: todayIso(),
+      checkpointMinor: 1_255_000,
+      computedMinor: 1_255_000,
+      deltaMinor: 0
+    },
+    {
+      accountId: 'demo-momo',
+      name: 'MoMo',
+      currency: 'VND',
+      asOf: todayIso(),
+      checkpointMinor: 150_000,
+      computedMinor: 200_000,
+      deltaMinor: 50_000
+    }
+  ];
 }
 
 export function demoSummary(from: string, to: string): SummaryDto {

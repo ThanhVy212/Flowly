@@ -4,7 +4,7 @@ Ngày: 2026-12-13 (cập nhật 2026-12-14: khung UI Tauri 2 chạy thật bằn
 2026-12-15: schema v2 phân loại cá nhân/doanh nghiệp, báo cáo kế toán, thanh tiêu
 đề tự vẽ; 2026-12-16: OCR hóa đơn bằng Windows.Media.Ocr, bỏ giả định email MB;
 2026-12-17: dán nhiều tin nhắn, đọc sao kê Excel `.xlsx`;
-2026-12-18: map cột sao kê → profile TOML trong app).
+2026-12-18: map cột sao kê → profile TOML, đối soát số dư + drift trên UI).
 Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
 
 ## 1. Kết luận
@@ -29,7 +29,7 @@ bởi kiến trúc.
 
 ## 2. Đã chứng minh (có thể kiểm tra lại)
 
-### 2.1 Test tự động — 92 test (91 nếu chưa có ảnh hóa đơn thật)
+### 2.1 Test tự động — 93 test (92 nếu chưa có ảnh hóa đơn thật)
 
 | Crate | Nội dung | Số test |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ bởi kiến trúc.
 | `xu-storage` | schema/migration v1→v2, CRUD, op-log, import, dedup, transfer, merge, checkpoint, scope | 12 |
 | `xu-ingest` | số tiền VN, CSV debit/credit/signed + skip_rows + cp1258, Excel `.xlsx` (calamine), template email, dán tin nhắn đơn + nhiều tin, đọc dòng đầu + lưu profile TOML | 30 |
 | `xu-categorize` | bỏ dấu, chuẩn hóa merchant, luật ưu tiên | 6 |
-| `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift, tách cá nhân/doanh nghiệp + CSV kế toán | 7 |
+| `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift theo ngày, tách cá nhân/doanh nghiệp + CSV kế toán | 8 |
 | `xu-backup` | roundtrip, sai mật khẩu, sửa file, backup cũ | 4 |
 | `xu-ocr` | tiền VN, ngày, tổng/VAT, nhãn bị OCR méo, smoke test 10 ảnh thật | 8 + 1 |
 
@@ -250,6 +250,23 @@ cargo test -p xu-ocr
   lỗi") và file `.csv` tổng hợp (tự nhận `;`, lưu `mapped-acb.toml` không cần
   đuôi, xem trước "2 dòng đọc được, 1 lỗi, định dạng csv"). CLI đọc lại cả hai
   profile: đúng 2 dòng (12/12 −45.000 ₫, 11/12 +10.000.000 ₫) + lỗi ngày.
+
+### 2.11 Đối soát số dư + drift trên UI (đã chạy UI + CLI thật)
+
+- Lệnh Tauri mới: `checkpoints` (đọc `checkpoint_drift`) và `add_checkpoint(accountId,
+  balance, date?)` (parse số dư theo tiền tệ tài khoản, kiểm tra ngày, ghi
+  `balance_checkpoints` nguồn `manual`; cùng ngày thì cập nhật đè).
+- `checkpoint_drift` sửa ngữ nghĩa: số dư app tính **tại ngày checkpoint**
+  (mở đầu + giao dịch đã duyệt có `occurred_date <= as_of`), không còn cộng
+  giao dịch tương lai vào checkpoint cũ; thêm `currency` vào kết quả. Test mới
+  `checkpoint_drift_uses_balance_as_of_checkpoint_date` (checkpoint 03/12 bỏ qua
+  khoản lương 05/12 và giao dịch 10/12).
+- Panel **Đối soát số dư** ở Tổng quan: chọn tài khoản, ngày (DateField
+  dd/mm/yyyy), nhập số dư thực tế; bảng Sao kê / Sổ app / Lệch / Khớp hoặc
+  "Lệch — kiểm tra". Chạy thật trên DB demo: nhập 129.302.000 ₫ → Khớp (0 ₫);
+  sửa thành 129.000.000 ₫ → Lệch +302.000 ₫ ("Lệch — kiểm tra"); nhập lại
+  129.302.000 ₫ → Khớp. `xu report drift` đọc cùng DB: `129.302.000 ₫ …
+  lệch 0 ₫ [khớp]`.
 
 ## 3. Chưa chứng minh (và vì sao)
 

@@ -923,9 +923,9 @@ fn run() -> Result<()> {
                             "{} @ {}  checkpoint {}  tính lại {}  lệch {}  [{}]",
                             row.name,
                             row.as_of,
-                            format_minor(row.checkpoint_minor, "VND"),
-                            format_minor(row.computed_minor, "VND"),
-                            format_minor(row.delta_minor, "VND"),
+                            format_minor(row.checkpoint_minor, &row.currency),
+                            format_minor(row.computed_minor, &row.currency),
+                            format_minor(row.delta_minor, &row.currency),
                             flag
                         );
                     }

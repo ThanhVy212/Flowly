@@ -61,6 +61,7 @@ pub struct MonthlyPoint {
 pub struct CheckpointDrift {
     pub account_id: Uuid,
     pub name: String,
+    pub currency: String,
     pub as_of: String,
     pub checkpoint_minor: i64,
     pub computed_minor: i64,
@@ -247,16 +248,20 @@ pub fn monthly_series(
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
-/// Compares the latest imported checkpoint with the computed balance. Non-zero
-/// deltas mean a statement row is missing or doubled (plan-v3 §4.8).
+/// Compares the latest checkpoint with the balance the app computes *as of*
+/// the checkpoint date (opening + confirmed rows up to `as_of`). Non-zero
+/// deltas mean a statement row is missing/doubled or later rows are still
+/// pending. Transactions dated after `as_of` never count, so a month-end
+/// checkpoint stays valid while the next month is being entered.
 pub fn checkpoint_drift(conn: &Connection, ledger_id: Uuid) -> Result<Vec<CheckpointDrift>> {
     let mut stmt = conn.prepare(
-        "SELECT a.id, a.name, cp.as_of, cp.balance_minor,
+        "SELECT a.id, a.name, cp.as_of, cp.balance_minor, cp.currency,
                 a.opening_balance_minor + COALESCE(SUM(
-                  CASE WHEN t.status = 'confirmed' THEN t.amount_minor ELSE 0 END), 0)
+                  CASE WHEN t.status = 'confirmed' AND t.occurred_date <= cp.as_of
+                       THEN t.amount_minor ELSE 0 END), 0)
          FROM accounts a
          JOIN (
-           SELECT account_id, as_of, balance_minor,
+           SELECT account_id, as_of, balance_minor, currency,
                   ROW_NUMBER() OVER (
                     PARTITION BY account_id ORDER BY as_of DESC, created_at DESC
                   ) AS rn
@@ -270,11 +275,12 @@ pub fn checkpoint_drift(conn: &Connection, ledger_id: Uuid) -> Result<Vec<Checkp
     )?;
     let rows = stmt.query_map([ledger_id.to_string()], |row| {
         let checkpoint: i64 = row.get(3)?;
-        let computed: i64 = row.get(4)?;
+        let computed: i64 = row.get(5)?;
         Ok(CheckpointDrift {
             account_id: parse_uuid(row.get::<_, String>(0)?)?,
             name: row.get(1)?,
             as_of: row.get(2)?,
+            currency: row.get(4)?,
             checkpoint_minor: checkpoint,
             computed_minor: computed,
             delta_minor: computed - checkpoint,
@@ -703,6 +709,44 @@ mod tests {
         .unwrap();
         let drift = checkpoint_drift(db.conn(), ledger).unwrap();
         assert_eq!(drift[0].delta_minor, 800_000);
+    }
+
+    #[test]
+    fn checkpoint_drift_uses_balance_as_of_checkpoint_date() {
+        let (db, ledger, account) = fixture();
+        // Fixture: opening 1.000.000 plus confirmed rows on 30/11 (-55.000),
+        // 02/12 (-45.000), 03/12 (-100.000), 05/12 (+10.000.000). As of 03/12
+        // the app balance is 800.000; the 05/12 salary must not count.
+        db.insert_checkpoint(
+            ledger,
+            xu_storage::NewCheckpoint {
+                account_id: account,
+                as_of: "2026-12-03".into(),
+                balance_minor: 800_000,
+                currency: "VND".into(),
+                source: "statement".into(),
+                import_batch_id: None,
+            },
+        )
+        .unwrap();
+        let drift = checkpoint_drift(db.conn(), ledger).unwrap();
+        assert_eq!(drift.len(), 1);
+        assert_eq!(drift[0].computed_minor, 800_000);
+        assert_eq!(drift[0].delta_minor, 0);
+        assert_eq!(drift[0].currency, "VND");
+
+        // A later confirmed transaction (e.g. next month) does not change the
+        // old checkpoint's drift until a newer checkpoint is recorded.
+        db.create_transaction(
+            ledger,
+            NewTransaction::new(account, -20_000)
+                .occurred_date("2026-12-10")
+                .status(Status::Confirmed),
+        )
+        .unwrap();
+        let drift = checkpoint_drift(db.conn(), ledger).unwrap();
+        assert_eq!(drift[0].computed_minor, 800_000);
+        assert_eq!(drift[0].delta_minor, 0);
     }
 
     #[test]

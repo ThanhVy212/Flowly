@@ -2,17 +2,21 @@
   import { onMount } from 'svelte';
   import {
     addAccount,
+    addCheckpoint,
     getSummary,
     isTauri,
+    listCheckpoints,
     listTransactions,
     monthRange
   } from '$lib/backend';
-  import { accountTypeLabel, formatDate, formatMoney, formatSigned } from '$lib/format';
+  import DateField from '$lib/DateField.svelte';
+  import { accountTypeLabel, formatDate, formatMoney, formatSigned, todayIso } from '$lib/format';
   import { app, message } from '$lib/state.svelte';
-  import type { SummaryDto, TxnDto } from '$lib/types';
+  import type { CheckpointDriftDto, SummaryDto, TxnDto } from '$lib/types';
 
   let summary = $state<SummaryDto | null>(null);
   let recent = $state<TxnDto[]>([]);
+  let checkpoints = $state<CheckpointDriftDto[]>([]);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
@@ -25,15 +29,24 @@
   let last4 = $state('');
   let savingAccount = $state(false);
 
+  let cpAccountId = $state('');
+  let cpDate = $state(todayIso());
+  let cpBalance = $state('');
+  let savingCheckpoint = $state(false);
+
   async function load() {
     loading = true;
     error = null;
     try {
       const range = monthRange();
-      [summary, recent] = await Promise.all([
+      [summary, recent, checkpoints] = await Promise.all([
         getSummary(range.from, range.to),
-        listTransactions(12)
+        listTransactions(12),
+        listCheckpoints()
       ]);
+      if (!summary.accounts.some((account) => account.id === cpAccountId)) {
+        cpAccountId = summary.accounts[0]?.id ?? '';
+      }
     } catch (err) {
       error = message(err);
     } finally {
@@ -68,6 +81,36 @@
       error = message(err);
     } finally {
       savingAccount = false;
+    }
+  }
+
+  async function submitCheckpoint() {
+    if (!cpAccountId) {
+      error = 'Chọn tài khoản cần đối soát.';
+      return;
+    }
+    if (!cpBalance.trim()) {
+      error = 'Nhập số dư thực tế trên sao kê.';
+      return;
+    }
+    savingCheckpoint = true;
+    error = null;
+    notice = null;
+    try {
+      const account = summary?.accounts.find((item) => item.id === cpAccountId);
+      await addCheckpoint({
+        accountId: cpAccountId,
+        balance: cpBalance,
+        date: cpDate
+      });
+      notice = `Đã ghi số dư đối soát${account ? ` cho ${account.name}` : ''} ngày ${formatDate(cpDate)}.`;
+      cpBalance = '';
+      await load();
+      await app.refreshStatus();
+    } catch (err) {
+      error = message(err);
+    } finally {
+      savingCheckpoint = false;
     }
   }
 
@@ -247,6 +290,80 @@
             <td class="muted">{accountTypeLabel(account.accountType)}</td>
             <td class="num">{formatMoney(account.balanceMinor, account.currency)}</td>
             <td class="num">{account.pendingCount > 0 ? account.pendingCount : '—'}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+</section>
+
+<section class="panel">
+  <h2>Đối soát số dư</h2>
+  <div class="sub">
+    Ghi số dư thực tế từ sao kê tại một ngày; app so với số dư tính từ sổ (chỉ tính giao dịch đã
+    duyệt có ngày ≤ ngày đối soát). Lệch 0 = khớp; lệch khác 0 = thiếu/thừa giao dịch hoặc còn
+    giao dịch chờ duyệt.
+  </div>
+  {#if loading}
+    <div class="empty">Đang tải…</div>
+  {:else if summary && summary.accounts.length > 0}
+    <div class="form-grid" style="margin-top:12px">
+      <div class="field">
+        <label for="cp-acc">Tài khoản</label>
+        <select id="cp-acc" bind:value={cpAccountId}>
+          {#each summary.accounts as account (account.id)}
+            <option value={account.id}>{account.name}</option>
+          {/each}
+        </select>
+      </div>
+      <div class="field">
+        <label for="cp-date">Số dư tại cuối ngày</label>
+        <DateField id="cp-date" bind:value={cpDate} />
+      </div>
+      <div class="field">
+        <label for="cp-bal">Số dư thực tế (sao kê)</label>
+        <input id="cp-bal" bind:value={cpBalance} inputmode="decimal" placeholder="10.800.000" />
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn" onclick={submitCheckpoint} disabled={savingCheckpoint}>
+        {savingCheckpoint ? 'Đang ghi…' : 'Ghi số dư đối soát'}
+      </button>
+    </div>
+  {/if}
+  {#if !loading && checkpoints.length === 0}
+    <div class="empty">Chưa có checkpoint. Ghi số dư cuối kỳ từ sao kê để bắt đầu đối soát.</div>
+  {:else if checkpoints.length > 0}
+    <table>
+      <thead>
+        <tr>
+          <th>Tài khoản</th>
+          <th>Ngày</th>
+          <th class="num">Sao kê</th>
+          <th class="num">Sổ app</th>
+          <th class="num">Lệch</th>
+          <th>Kết quả</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each checkpoints as row (row.accountId)}
+          <tr>
+            <td><strong>{row.name}</strong></td>
+            <td class="muted nowrap">{formatDate(row.asOf)}</td>
+            <td class="num">{formatMoney(row.checkpointMinor, row.currency)}</td>
+            <td class="num">{formatMoney(row.computedMinor, row.currency)}</td>
+            <td class="num" class:neg={row.deltaMinor < 0} class:pos={row.deltaMinor > 0}>
+              {row.deltaMinor === 0
+                ? formatMoney(0, row.currency)
+                : formatSigned(row.deltaMinor, row.currency)}
+            </td>
+            <td>
+              {#if row.deltaMinor === 0}
+                <span class="badge confirmed">Khớp</span>
+              {:else}
+                <span class="badge flag">Lệch — kiểm tra</span>
+              {/if}
+            </td>
           </tr>
         {/each}
       </tbody>

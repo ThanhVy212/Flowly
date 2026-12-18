@@ -8,6 +8,16 @@ export interface AccountDto {
   pendingCount: number;
 }
 
+export interface CheckpointDriftDto {
+  accountId: string;
+  name: string;
+  currency: string;
+  asOf: string;
+  checkpointMinor: number;
+  computedMinor: number;
+  deltaMinor: number;
+}
+
 export interface TxnDto {
   id: string;
   accountId: string;

@@ -79,8 +79,14 @@ Còn làm:
 
 ## 4. M3 — Đối soát & đo độ phủ
 
-- [ ] Checkpoint số dư đầu kỳ cho từng tài khoản (đã có lệnh CLI; cần UI).
-- [ ] Báo cáo **drift**: chênh số dư app vs sao kê, chỉ rõ giao dịch thiếu.
+- [x] **Checkpoint + drift trên UI** (Tổng quan → panel "Đối soát số dư"): chọn
+      tài khoản, ngày, nhập số dư thực tế từ sao kê; bảng hiện Sao kê / Sổ app /
+      Lệch / Khớp hay "Lệch — kiểm tra" (ghi lại cùng ngày là cập nhật đè). Drift
+      chỉ tính giao dịch **đã duyệt** có ngày ≤ ngày checkpoint, nên checkpoint
+      cuối kỳ cũ không bị lệch khi nhập giao dịch tháng sau. Đã chạy UI thật:
+      khớp 0 ₫ → sửa sai thành +302.000 ₫ → sửa lại khớp; CLI `report drift` đọc
+      cùng DB khớp.
+- [ ] **Drift chi tiết**: gợi ý giao dịch thiếu/chưa duyệt (hiện chỉ báo chênh).
 - [ ] Chỉ số **độ phủ tháng**: số giao dịch nhập / số dòng sao kê; thời gian nhập.
 - [ ] Hàng đợi **chưa phân loại** + nhắc phân loại trước khi xuất báo cáo.
 
