@@ -17,7 +17,8 @@ pub use notification::{
 };
 pub use service::{ImportSummary, Ingestor, MessageIngest};
 pub use statement::{
-    AmountConvention, ColumnMap, StatementProfile, StatementRead, StatementRow, StatementRowError,
+    AmountConvention, ColumnMap, StatementHead, StatementProfile, StatementRead, StatementRow,
+    StatementRowError, peek_statement, peek_statement_file, peek_statement_with_delimiter,
     read_statement_file,
 };
 pub use template::{CompiledTemplate, Direction, ParseOutcome, ParsedTransaction, Template};

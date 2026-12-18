@@ -254,8 +254,8 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   hiển thị Windows** — chỉ thêm tiếng Việt (bỏ chọn "Set as my display language")
   + Optional features → OCR; kiểm tra lại bằng `xu ocr --languages` (hiện máy
   có `en-US`, `zh-Hans-CN`, chưa có `vi-VN`).
-- Chưa làm (theo kế hoạch M1–M4): dán nhiều dòng, Excel/PDF sao kê, UI map cột,
-  checkpoint/drift trên UI, OCR lịch sử MoMo.
+- Chưa làm (theo kế hoạch M1–M4): PDF sao kê, bảng map thẻ ↔ tài khoản,
+  checklist đầu tháng, checkpoint/drift trên UI, OCR lịch sử MoMo.
 - Đã bổ sung tiếp trong M1 (đã bấm thử UI thật): **cảnh báo trùng mềm** (cùng
   tài khoản/số tiền/ngày ±1/nội dung; lần bấm đầu chỉ cảnh báo, lần sau mới lưu),
   **gợi ý danh mục** theo lịch sử khi rời ô Nội dung (bấm để điền, không tự gán),
@@ -270,6 +270,12 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   file theo magic bytes (ZIP/OLE), đọc **sheet đầu tiên**, `skip_rows` như CSV;
   ô ngày Excel → `yyyy-mm-dd`; dùng lại profile TOML + fingerprint. PDF vẫn
   chưa làm (chờ mẫu thật).
+- **UI map cột** (M2 bước 2): màn Nhập sao kê có mục **Tạo profile từ file (map
+  cột)** — đọc 12 dòng đầu của CSV/Excel, tự chọn dòng tiêu đề (dòng đầu có ≥ 2
+  ô), tự đoán cột theo tên; người dùng chọn cột Ngày, Số tiền (hoặc Ghi nợ +
+  Ghi có), Nội dung, Số dư, Mã GD và dấu phân cách CSV; lưu TOML (mặc định
+  `%APPDATA%\Flowly\statements\<bank>.toml`) rồi xem trước ngay. CLI đọc lại
+  profile vừa lưu được.
 
 ## Quyết định còn mở
 

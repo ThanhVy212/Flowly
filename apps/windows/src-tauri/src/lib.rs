@@ -10,7 +10,7 @@ use std::str::FromStr;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
@@ -26,7 +26,7 @@ use xu_domain::transaction::{ExpenseScope, Status};
 use xu_ingest::amount::parse_amount_minor;
 use xu_ingest::notification::parse_notification as parse_bank_notification;
 use xu_ingest::service::Ingestor;
-use xu_ingest::statement::{StatementProfile, read_statement_file};
+use xu_ingest::statement::{AmountConvention, ColumnMap, StatementProfile, read_statement_file};
 use xu_storage::{Db, Ledger, NewAccount, NewTransaction, TxnQuery};
 
 const KEY_ENV: &str = "XU_DB_KEY";
@@ -344,6 +344,40 @@ struct ImportReportDto {
     failed: usize,
     detected_encoding: String,
     row_errors: Vec<RowErrorDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatementHeadDto {
+    format: String,
+    delimiter: Option<String>,
+    rows: Vec<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveProfileInput {
+    #[serde(default)]
+    path: String,
+    bank: String,
+    #[serde(default)]
+    delimiter: Option<String>,
+    #[serde(default)]
+    skip_rows: usize,
+    amount_convention: AmountConvention,
+    date: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    amount: Option<String>,
+    #[serde(default)]
+    debit: Option<String>,
+    #[serde(default)]
+    credit: Option<String>,
+    #[serde(default)]
+    balance: Option<String>,
+    #[serde(default)]
+    reference: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1037,6 +1071,106 @@ fn import_statement(
     })
 }
 
+fn slugify_bank(bank: &str) -> String {
+    let mut slug = String::new();
+    for ch in bank.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "statement-profile".to_string()
+    } else {
+        slug
+    }
+}
+
+fn save_statement_profile_inner(input: SaveProfileInput) -> Result<String> {
+    let clean = |value: Option<String>| {
+        value
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let mut profile = StatementProfile {
+        bank: input.bank.trim().to_string(),
+        delimiter: clean(input.delimiter).map(|v| if v == "\t" { "tab".to_string() } else { v }),
+        skip_rows: input.skip_rows,
+        amount_convention: input.amount_convention,
+        columns: ColumnMap {
+            date: input.date.trim().to_string(),
+            description: clean(input.description),
+            amount: clean(input.amount),
+            debit: clean(input.debit),
+            credit: clean(input.credit),
+            balance: clean(input.balance),
+            reference: clean(input.reference),
+        },
+    };
+    // Drop columns that do not belong to the chosen convention, otherwise a
+    // leftover value from toggling the form would end up in the TOML.
+    match profile.amount_convention {
+        AmountConvention::DebitCredit => profile.columns.amount = None,
+        AmountConvention::Signed | AmountConvention::AbsoluteDebit => {
+            profile.columns.debit = None;
+            profile.columns.credit = None;
+        }
+    }
+    let toml = profile.to_toml().map_err(|e| anyhow!("{e}"))?;
+    let path = if input.path.trim().is_empty() {
+        let dir = dirs::data_dir()
+            .ok_or_else(|| anyhow!("không xác định được thư mục dữ liệu"))?
+            .join("Flowly")
+            .join("statements");
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("không tạo được thư mục {}", dir.display()))?;
+        dir.join(format!("{}.toml", slugify_bank(&profile.bank)))
+    } else {
+        let mut path = PathBuf::from(input.path.trim());
+        if path.extension().is_none() {
+            path.set_extension("toml");
+        }
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("không tạo được thư mục {}", parent.display()))?;
+            }
+        }
+        path
+    };
+    fs::write(&path, toml).with_context(|| format!("không ghi được profile {}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn statement_head(
+    file: String,
+    max_rows: Option<usize>,
+    delimiter: Option<String>,
+) -> std::result::Result<StatementHeadDto, String> {
+    let bytes = fs::read(Path::new(&file))
+        .with_context(|| format!("không đọc được file {file}"))
+        .map_err(|e| format!("{e:#}"))?;
+    let head = xu_ingest::statement::peek_statement_with_delimiter(
+        &bytes,
+        max_rows.unwrap_or(12),
+        delimiter.as_deref(),
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    Ok(StatementHeadDto {
+        format: head.format.to_string(),
+        delimiter: head.delimiter.map(str::to_string),
+        rows: head.rows,
+    })
+}
+
+#[tauri::command]
+fn save_statement_profile(input: SaveProfileInput) -> std::result::Result<String, String> {
+    save_statement_profile_inner(input).map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 fn create_backup(
     state: State<'_, AppState>,
@@ -1098,6 +1232,8 @@ pub fn run() {
             summary,
             import_preview,
             import_statement,
+            statement_head,
+            save_statement_profile,
             read_receipt,
             parse_notification,
             parse_notifications,

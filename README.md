@@ -24,7 +24,7 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Schema v2: `scope` cá nhân/doanh nghiệp + trường kế toán | Xong (`docs/schema-v2.sql`, migration tự động) |
 | SQLCipher (khóa 32 byte), WAL, foreign keys | Xong; đã mở DB mã hóa thật (`cipher_version = 4.21.0`) trên máy này bằng toolchain GNU |
 | Giao dịch: pending → confirm, sửa/xóa mềm, transfer, merge/unmerge | Xong, có test |
-| Import sao kê theo profile TOML (CSV/UTF-8/cp1258 + Excel `.xlsx/.xls/.xlsb/.ods`) + fingerprint chống trùng + undo batch | Xong, có test |
+| Import sao kê theo profile TOML (CSV/UTF-8/cp1258 + Excel `.xlsx/.xls/.xlsb/.ods`), **map cột từ file trong app** + fingerprint chống trùng + undo batch | Xong, có test |
 | Đọc email/SMS theo template TOML (full/partial/failed) | Xong engine, template còn **giả thuyết** |
 | Dedup chéo nguồn (merge 1-1, ambiguous → flag) | Xong cho luồng email/SMS |
 | Chuẩn hóa merchant + luật phân loại tiếng Việt | Xong, luật mặc định |
@@ -132,6 +132,13 @@ Phân loại cá nhân/doanh nghiệp cũng đã chạy qua UI thật: nhập gi
 nghiệp kèm nhà cung cấp/số hóa đơn/VAT/hoàn ứng, đổi loại ở trang Chờ duyệt,
 xem panel tách chi tiêu ở Tổng quan và bảng tháng + bảng kế toán ở trang Báo
 cáo; CLI đọc lại cùng DB thấy đúng `scope`, `vat_minor`, `reimbursable`.
+
+**Sao kê chưa có profile**: màn Nhập sao kê có mục **Tạo profile từ file (map
+cột)** — đọc 12 dòng đầu của CSV/Excel, hiện chữ cột, tự chọn dòng tiêu đề (dòng
+đầu có ≥ 2 ô) và tự đoán cột theo tên; chọn lại cột Ngày, Số tiền (hoặc Ghi nợ +
+Ghi có), Nội dung, Số dư, Mã GD và dấu phân cách CSV; lưu thành TOML (mặc định
+`%APPDATA%\Flowly\statements\`) rồi xem trước ngay. Đã chạy thật với file `.xlsx`
+và `.csv` tổng hợp; CLI đọc lại profile thấy đúng 2 dòng + 1 lỗi ngày.
 
 **OCR hóa đơn**: engine [`crates/xu-ocr`](crates/xu-ocr) dùng `Windows.Media.Ocr`
 có sẵn trong Windows 10/11 — không tải model, không gửi ảnh lên mạng. Nút **Đọc

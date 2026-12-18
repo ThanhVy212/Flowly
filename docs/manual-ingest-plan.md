@@ -67,8 +67,12 @@ Còn làm:
       TOML và fingerprint chống trùng như CSV. Đã chạy CLI + UI với file
       `.xlsx` tổng hợp (2 dòng mới, 1 lỗi ngày; nhập lại 0 mới/2 trùng).
 - [ ] **PDF sao kê**: trích bảng text trước; OCR từng trang là phương án cuối.
-- [ ] UI map cột: chọn file → hiện 5 dòng đầu → chọn cột ngày/số tiền/nội dung/
-      số dư → lưu thành profile mới.
+- [x] **UI map cột**: chọn file → hiện 12 dòng đầu kèm chữ cột, tự chọn dòng
+      tiêu đề (dòng đầu có ≥ 2 ô) và tự đoán cột theo tên; chọn cột Ngày, Số
+      tiền (hoặc Ghi nợ + Ghi có), Nội dung, Số dư, Mã GD + dấu phân cách CSV;
+      lưu thành profile TOML (mặc định `%APPDATA%\Flowly\statements\`) rồi xem
+      trước ngay. Đã chạy UI thật với `.xlsx` và `.csv` tổng hợp; CLI đọc lại
+      profile thấy đúng 2 dòng + 1 lỗi ngày.
 - [ ] Bảng **map thẻ ↔ tài khoản** (`appears_in_bank_statement`) để sao kê thẻ
       vào đúng tài khoản.
 - [ ] Checklist đầu tháng: nhắc tải sao kê kỳ trước cho từng tài khoản.

@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use calamine::{Data, Reader, open_workbook_auto_from_rs};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use xu_domain::money::Currency;
@@ -11,10 +11,10 @@ use xu_domain::timeutil::{date_to_string, parse_date};
 use crate::amount::parse_amount_minor;
 use crate::error::{IngestError, Result};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct StatementProfile {
     pub bank: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delimiter: Option<String>,
     #[serde(default)]
     pub skip_rows: usize,
@@ -23,7 +23,61 @@ pub struct StatementProfile {
     pub columns: ColumnMap,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+impl StatementProfile {
+    /// Checks the minimum needed for `read_statement` to make sense; returns
+    /// an error message suitable for showing in the UI.
+    pub fn validate(&self) -> Result<()> {
+        if self.bank.trim().is_empty() {
+            return Err(IngestError::Other("nhập tên ngân hàng".into()));
+        }
+        if self.columns.date.trim().is_empty() {
+            return Err(IngestError::Other("chọn cột Ngày".into()));
+        }
+        let blank = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(|column| column.is_empty())
+        };
+        match self.amount_convention {
+            AmountConvention::Signed | AmountConvention::AbsoluteDebit => {
+                if blank(&self.columns.amount) {
+                    return Err(IngestError::Other(
+                        "chọn cột Số tiền (hoặc đổi kiểu số tiền sang Ghi nợ / Ghi có)".into(),
+                    ));
+                }
+            }
+            AmountConvention::DebitCredit => {
+                if blank(&self.columns.debit) || blank(&self.columns.credit) {
+                    return Err(IngestError::Other(
+                        "kiểu Ghi nợ / Ghi có cần chọn cả hai cột".into(),
+                    ));
+                }
+            }
+        }
+        if let Some(delimiter) = self.delimiter.as_deref() {
+            if !matches!(delimiter, "" | "," | ";" | "tab" | "\\t" | "|") {
+                return Err(IngestError::Other(format!(
+                    "delimiter không hỗ trợ: {delimiter:?} (dùng , ; tab |)"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Serializes a profile that the CLI (`--profile`) can load back.
+    pub fn to_toml(&self) -> Result<String> {
+        self.validate()?;
+        let body = toml::to_string_pretty(self)
+            .map_err(|e| IngestError::Other(format!("không tạo được TOML: {e}")))?;
+        Ok(format!(
+            "# Flowly statement profile (tạo từ map cột trong app).\n\
+             # Sửa tay được nếu ngân hàng đổi tên cột.\n\n{body}"
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AmountConvention {
     /// One amount column; sign is trusted.
@@ -36,21 +90,86 @@ pub enum AmountConvention {
     AbsoluteDebit,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ColumnMap {
     pub date: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debit: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credit: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+}
+
+/// First rows of a statement file for the column-mapping UI. `delimiter` is
+/// `Some(",")`/`Some(";")`/`Some("tab")`/`Some("|")` for CSV and `None` for
+/// spreadsheets (where the delimiter does not apply).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementHead {
+    pub format: &'static str,
+    pub delimiter: Option<&'static str>,
+    pub rows: Vec<Vec<String>>,
+}
+
+pub fn peek_statement_file(path: impl AsRef<Path>, max_rows: usize) -> Result<StatementHead> {
+    let bytes = std::fs::read(path)?;
+    peek_statement(&bytes, max_rows)
+}
+
+pub fn peek_statement(bytes: &[u8], max_rows: usize) -> Result<StatementHead> {
+    peek_statement_with_delimiter(bytes, max_rows, None)
+}
+
+/// Like [`peek_statement`], but lets the mapping UI force a CSV delimiter
+/// (one of `,`, `;`, `tab`, `|`) when sniffing guessed wrong.
+pub fn peek_statement_with_delimiter(
+    bytes: &[u8],
+    max_rows: usize,
+    delimiter_override: Option<&str>,
+) -> Result<StatementHead> {
+    let max_rows = max_rows.clamp(1, 100);
+    if is_spreadsheet(bytes) {
+        let range = first_sheet_range(bytes)?;
+        let rows = range
+            .rows()
+            .take(max_rows)
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell_text(cell).trim().to_string())
+                    .collect()
+            })
+            .collect();
+        return Ok(StatementHead {
+            format: "excel",
+            delimiter: None,
+            rows,
+        });
+    }
+    let (text, _encoding) = decode(bytes);
+    let delimiter = delimiter_override
+        .and_then(static_delimiter)
+        .unwrap_or_else(|| detect_delimiter(&text));
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(delimiter_byte(delimiter))
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let mut rows = Vec::new();
+    for record in reader.records().take(max_rows) {
+        let record = record.map_err(|e| IngestError::Csv(e.to_string()))?;
+        rows.push(record.iter().map(|cell| cell.trim().to_string()).collect());
+    }
+    Ok(StatementHead {
+        format: "csv",
+        delimiter: Some(delimiter),
+        rows,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,12 +325,7 @@ fn is_spreadsheet(bytes: &[u8]) -> bool {
         || bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
 }
 
-fn read_statement_spreadsheet(
-    bytes: &[u8],
-    profile: &StatementProfile,
-    currency: &Currency,
-    account_id: Uuid,
-) -> Result<StatementRead> {
+fn first_sheet_range(bytes: &[u8]) -> Result<calamine::Range<Data>> {
     let cursor = Cursor::new(bytes.to_vec());
     let mut workbook = open_workbook_auto_from_rs(cursor)
         .map_err(|e| IngestError::Csv(format!("không mở được file Excel: {e}")))?;
@@ -220,9 +334,18 @@ fn read_statement_spreadsheet(
         .first()
         .cloned()
         .ok_or_else(|| IngestError::Csv("file Excel không có sheet nào".into()))?;
-    let range = workbook
+    workbook
         .worksheet_range(&sheet_name)
-        .map_err(|e| IngestError::Csv(format!("không đọc được sheet {sheet_name:?}: {e}")))?;
+        .map_err(|e| IngestError::Csv(format!("không đọc được sheet {sheet_name:?}: {e}")))
+}
+
+fn read_statement_spreadsheet(
+    bytes: &[u8],
+    profile: &StatementProfile,
+    currency: &Currency,
+    account_id: Uuid,
+) -> Result<StatementRead> {
+    let range = first_sheet_range(bytes)?;
     let rows: Vec<Vec<String>> = range
         .rows()
         .map(|row| row.iter().map(cell_text).collect())
@@ -449,6 +572,74 @@ fn decode(bytes: &[u8]) -> (String, &'static str) {
             (strip_bom(&text).to_string(), "windows-1258")
         }
     }
+}
+
+fn static_delimiter(delimiter: &str) -> Option<&'static str> {
+    match delimiter {
+        "," => Some(","),
+        ";" => Some(";"),
+        "tab" | "\\t" => Some("tab"),
+        "|" => Some("|"),
+        _ => None,
+    }
+}
+
+fn delimiter_byte(delimiter: &str) -> u8 {
+    match delimiter {
+        ";" => b';',
+        "tab" | "\\t" => b'\t',
+        "|" => b'|',
+        _ => b',',
+    }
+}
+
+/// Picks the delimiter that parses the sample lines into the most consistent
+/// multi-column table, so a preamble line ("Sao kê ACB") or commas inside a
+/// description do not fool the sniffing. Ties prefer comma.
+fn detect_delimiter(text: &str) -> &'static str {
+    let sample: String = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(5)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let candidates: [(u8, &'static str); 4] =
+        [(b',', ","), (b';', ";"), (b'\t', "tab"), (b'|', "|")];
+    let mut best = ",";
+    let mut best_score = (0usize, 0usize);
+    for (byte, name) in candidates {
+        let mut reader = csv::ReaderBuilder::new()
+            .delimiter(byte)
+            .has_headers(false)
+            .flexible(true)
+            .from_reader(sample.as_bytes());
+        let mut widths: Vec<usize> = reader
+            .records()
+            .filter_map(|record| record.ok())
+            .map(|record| record.len())
+            .filter(|&width| width >= 2)
+            .collect();
+        if widths.is_empty() {
+            continue;
+        }
+        let mut frequencies: Vec<(usize, usize)> = Vec::new();
+        for width in widths.drain(..) {
+            match frequencies.iter_mut().find(|(w, _)| *w == width) {
+                Some(entry) => entry.1 += 1,
+                None => frequencies.push((width, 1)),
+            }
+        }
+        let &(width, occurrences) = frequencies
+            .iter()
+            .max_by_key(|&&(width, occurrences)| (occurrences, width))
+            .expect("frequencies is not empty");
+        let score = (occurrences, width);
+        if score > best_score {
+            best_score = score;
+            best = name;
+        }
+    }
+    best
 }
 
 fn strip_bom(text: &str) -> &str {
@@ -761,6 +952,65 @@ mod tests {
             false,
         ));
         assert_eq!(cell_text(&cell), "2026-12-12");
+    }
+
+    #[test]
+    fn profile_toml_roundtrips_and_validates() {
+        let mut profile = profile();
+        profile.skip_rows = 1;
+        profile.delimiter = Some(";".into());
+        let text = profile.to_toml().unwrap();
+        assert!(text.contains("# Flowly statement profile"));
+        assert!(text.contains("amount_convention = \"debit_credit\""));
+        assert!(text.contains("[columns]"));
+        assert!(!text.contains("\namount ="));
+        let parsed: StatementProfile = toml::from_str(&text).unwrap();
+        assert_eq!(parsed, profile);
+        assert_eq!(parsed.to_toml().unwrap(), text);
+
+        let mut signed = profile.clone();
+        signed.amount_convention = AmountConvention::Signed;
+        signed.columns.amount = None;
+        signed.columns.debit = None;
+        signed.columns.credit = None;
+        assert!(
+            signed
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("Số tiền")
+        );
+        signed.columns.amount = Some("Số tiền".into());
+        assert!(signed.validate().is_ok());
+        signed.delimiter = Some("x".into());
+        assert!(signed.validate().is_err());
+    }
+
+    #[test]
+    fn peek_csv_detects_delimiter_and_trims_cells() {
+        let csv = "ACB - Sao ke\n\
+                   Ngày;Diễn giải;Số tiền\n\
+                   12/12/2026;GRAB, RIDE;-45.000\n";
+        let head = peek_statement(csv.as_bytes(), 2).unwrap();
+        assert_eq!(head.format, "csv");
+        assert_eq!(head.delimiter, Some(";"));
+        assert_eq!(head.rows.len(), 2);
+        assert_eq!(head.rows[0], vec!["ACB - Sao ke"]);
+        assert_eq!(head.rows[1], vec!["Ngày", "Diễn giải", "Số tiền"]);
+        // A full peek keeps the comma inside the description (delimiter is ;).
+        let all = peek_statement(csv.as_bytes(), 10).unwrap();
+        assert_eq!(all.rows[2], vec!["12/12/2026", "GRAB, RIDE", "-45.000"]);
+    }
+
+    #[test]
+    fn peek_excel_returns_first_rows() {
+        let head = peek_statement(&xlsx_statement(), 2).unwrap();
+        assert_eq!(head.format, "excel");
+        assert_eq!(head.delimiter, None);
+        assert_eq!(head.rows.len(), 2);
+        assert_eq!(head.rows[0][0], "Sao ke ACB");
+        assert_eq!(head.rows[1][1], "Diễn giải");
+        assert_eq!(head.rows[1][2], "Ghi nợ");
     }
 
     #[test]

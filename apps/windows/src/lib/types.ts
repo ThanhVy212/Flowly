@@ -143,6 +143,29 @@ export interface RowErrorDto {
   message: string;
 }
 
+export interface StatementHeadDto {
+  format: string;
+  delimiter: string | null;
+  rows: string[][];
+}
+
+export type AmountConvention = 'signed' | 'debit_credit' | 'absolute_debit';
+
+export interface SaveProfileInput {
+  path: string;
+  bank: string;
+  delimiter: string | null;
+  skipRows: number;
+  amountConvention: AmountConvention;
+  date: string;
+  description: string | null;
+  amount: string | null;
+  debit: string | null;
+  credit: string | null;
+  balance: string | null;
+  reference: string | null;
+}
+
 export interface ImportPreviewDto {
   rows: PreviewRowDto[];
   errors: RowErrorDto[];

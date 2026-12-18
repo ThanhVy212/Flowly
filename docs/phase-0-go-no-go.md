@@ -3,7 +3,8 @@
 Ngày: 2026-12-13 (cập nhật 2026-12-14: khung UI Tauri 2 chạy thật bằng GNU;
 2026-12-15: schema v2 phân loại cá nhân/doanh nghiệp, báo cáo kế toán, thanh tiêu
 đề tự vẽ; 2026-12-16: OCR hóa đơn bằng Windows.Media.Ocr, bỏ giả định email MB;
-2026-12-17: dán nhiều tin nhắn, đọc sao kê Excel `.xlsx`).
+2026-12-17: dán nhiều tin nhắn, đọc sao kê Excel `.xlsx`;
+2026-12-18: map cột sao kê → profile TOML trong app).
 Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
 
 ## 1. Kết luận
@@ -28,13 +29,13 @@ bởi kiến trúc.
 
 ## 2. Đã chứng minh (có thể kiểm tra lại)
 
-### 2.1 Test tự động — 89 test (88 nếu chưa có ảnh hóa đơn thật)
+### 2.1 Test tự động — 92 test (91 nếu chưa có ảnh hóa đơn thật)
 
 | Crate | Nội dung | Số test |
 | --- | --- | --- |
 | `xu-domain` | Money, HLC, dedup rules, parse ngày/giờ | 24 |
 | `xu-storage` | schema/migration v1→v2, CRUD, op-log, import, dedup, transfer, merge, checkpoint, scope | 12 |
-| `xu-ingest` | số tiền VN, CSV debit/credit/signed + skip_rows + cp1258, Excel `.xlsx` (calamine), template email, dán tin nhắn đơn + nhiều tin | 27 |
+| `xu-ingest` | số tiền VN, CSV debit/credit/signed + skip_rows + cp1258, Excel `.xlsx` (calamine), template email, dán tin nhắn đơn + nhiều tin, đọc dòng đầu + lưu profile TOML | 30 |
 | `xu-categorize` | bỏ dấu, chuẩn hóa merchant, luật ưu tiên | 6 |
 | `xu-analytics` | số dư, dòng tiền, top, theo tháng, checkpoint drift, tách cá nhân/doanh nghiệp + CSV kế toán | 7 |
 | `xu-backup` | roundtrip, sai mật khẩu, sửa file, backup cũ | 4 |
@@ -229,6 +230,27 @@ cargo test -p xu-ocr
   2 trùng bỏ qua". UI Nhập sao kê nhận `.csv,.txt,.xlsx,.xls,.xlsb,.ods`; xem
   trước và nhập thật cho cùng kết quả "2 mới, 0 trùng, 0 lỗi".
 
+### 2.10 Map cột sao kê → profile TOML (đã chạy UI + CLI thật)
+
+- `xu-ingest::statement` thêm `StatementProfile::validate()/to_toml()`,
+  `peek_statement()`/`peek_statement_file()` trả 12 dòng đầu + định dạng
+  (`csv`/`excel`) + dấu phân cách; dò dấu phân cách CSV (`;`, tab, `|`, `,`)
+  theo độ rộng cột ổn định trên 5 dòng đầu, bỏ qua dòng mở đầu một ô.
+- Tauri: `statement_head(file, maxRows, delimiter)` đọc lại file khi người dùng
+  đổi dấu phân cách; `save_statement_profile` kiểm tra cột bắt buộc theo kiểu
+  số tiền, ghi TOML (mặc định `%APPDATA%\Flowly\statements\<bank>.toml`) và trả
+  đường dẫn. 3 unit test mới: roundtrip TOML + lỗi validate, dò dấu phân cách
+  CSV, đọc dòng đầu Excel.
+- UI Nhập sao kê: mục **Tạo profile từ file (map cột)** — đọc 12 dòng đầu, hiện
+  chữ cột, tự chọn dòng tiêu đề (dòng đầu có ≥ 2 ô) và tự đoán cột theo tên;
+  chọn lại cột Ngày/Số tiền (hoặc Ghi nợ + Ghi có)/Nội dung/Số dư/Mã GD; lưu
+  profile rồi **xem trước ngay**; nhớ profile lần trước trong `localStorage`.
+- Đã bấm thử UI thật với file `.xlsx` tổng hợp (tự chọn dòng 2, lưu
+  `...\Flowly\statements\synthetic-acb.toml`, xem trước "2 dòng đọc được, 1
+  lỗi") và file `.csv` tổng hợp (tự nhận `;`, lưu `mapped-acb.toml` không cần
+  đuôi, xem trước "2 dòng đọc được, 1 lỗi, định dạng csv"). CLI đọc lại cả hai
+  profile: đúng 2 dòng (12/12 −45.000 ₫, 11/12 +10.000.000 ₫) + lỗi ngày.
+
 ## 3. Chưa chứng minh (và vì sao)
 
 | Việc | Thiếu gì | Ảnh hưởng |
@@ -237,7 +259,7 @@ cargo test -p xu-ocr
 | MoMo | 1 file export thật + định dạng | chưa có parser |
 | Excel/PDF sao kê | mẫu thật; PDF chưa có thư viện/mẫu | Excel `.xlsx/.xls/.xlsb/.ods` đã đọc được (sheet đầu, `skip_rows`, kiểm chứng bằng file tổng hợp); PDF chưa |
 | IMAP/OAuth (tuỳ chọn) | tài khoản email + quyết định lưu token | không còn bắt buộc cho MVP |
-| UI: hộp thoại lưu/chọn file | thao tác tay trên hộp thoại Windows | chọn ảnh OCR đã bấm thử; lưu backup/CSV và chọn sao kê (CSV/Excel) còn dùng đường dẫn nhập tay |
+| UI: hộp thoại lưu/chọn file | thao tác tay trên hộp thoại Windows | chọn ảnh OCR đã bấm thử; lưu backup/CSV/profile và chọn sao kê (CSV/Excel) còn dùng đường dẫn nhập tay |
 | OCR tiếng Việt chính xác cao | gói OCR tiếng Việt của Windows + nhãn đã duyệt | hiện dùng `en-US` nên mất dấu; ngày/tổng vẫn đọc được 5/10 |
 | Build phát hành | MSVC + ký số (tùy chọn) | bản GNU chỉ để dev; NSIS chưa chạy |
 | Crash safety | test giả lập kill -9 | mới dựa trên transaction/WAL |
@@ -297,8 +319,8 @@ cargo test -p xu-ocr
    mới đổi backend sang Tesseract/PaddleOCR.
 5. Cầu nối thông báo điện thoại (Android notification / iOS Shortcut) chỉ khi có
    thiết bị thứ hai; không lưu credentials ngân hàng.
-6. PDF sao kê, MoMo, ngân sách, định kỳ (giai đoạn 3); UI map cột + bảng map thẻ
-   khi có mẫu thật.
+6. PDF sao kê, MoMo, ngân sách, định kỳ (giai đoạn 3); bảng map thẻ khi có mẫu
+   thật.
 
 ## Phụ lục — môi trường đã kiểm chứng
 

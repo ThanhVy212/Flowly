@@ -9,6 +9,8 @@ import type {
   CategoryDto,
   ImportPreviewDto,
   ImportReportDto,
+  SaveProfileInput,
+  StatementHeadDto,
   NotificationBatchItemDto,
   ParsedNotificationDto,
   ReceiptFieldsDto,
@@ -157,6 +159,18 @@ export async function importStatement(input: {
   categorize: boolean;
 }): Promise<ImportReportDto> {
   return call<ImportReportDto>('import_statement', input);
+}
+
+export async function statementHead(input: {
+  file: string;
+  maxRows?: number;
+  delimiter?: string;
+}): Promise<StatementHeadDto> {
+  return call<StatementHeadDto>('statement_head', input);
+}
+
+export async function saveStatementProfile(input: SaveProfileInput): Promise<string> {
+  return call<string>('save_statement_profile', { input });
 }
 
 export async function createBackup(input: {
