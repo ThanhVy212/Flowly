@@ -9,7 +9,7 @@
     setTransactionCategory,
     setTransactionScope
   } from '$lib/backend';
-  import { formatDate, formatSigned } from '$lib/format';
+  import { formatDate, formatDualSigned } from '$lib/format';
   import { app, message } from '$lib/state.svelte';
   import type { CategoryDto, TxnDto } from '$lib/types';
 
@@ -180,7 +180,7 @@
             </td>
             <td class="muted">{txn.accountName}</td>
             <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>
-              {formatSigned(txn.amountMinor, txn.currency)}
+              {formatDualSigned(txn.amountMinor, txn.currency, txn.baseAmountMinor)}
             </td>
             <td>
               <select

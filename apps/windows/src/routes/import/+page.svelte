@@ -466,6 +466,13 @@
       </div>
     </div>
 
+    {#if currentCurrency !== 'VND'}
+      <div class="hint-line warn-text" style="margin-top:10px">
+        Sao kê của tài khoản ngoại tệ ({currentCurrency}) chưa nhập tự động được vì thiếu tỷ
+        giá cho từng dòng — hãy nhập tay ở màn Nhập giao dịch hoặc chọn tài khoản VND.
+      </div>
+    {/if}
+
     {#if !profilePath}
       <div class="sub">
         Chưa có profile? Mở <strong>Tạo profile từ file (map cột)</strong> bên dưới để chọn cột

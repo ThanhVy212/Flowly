@@ -343,8 +343,12 @@ mod tests {
             .create_transaction(ledger, NewTransaction::new(vnd.id, -2_500_000))
             .unwrap();
         let inn = db
-            .create_transaction(ledger, NewTransaction::new(usd.id, 10_000))
+            .create_transaction(
+                ledger,
+                NewTransaction::new(usd.id, 10_000).fx_rate(25_000, 1),
+            )
             .unwrap();
+        assert_eq!(inn.base_amount_minor, 2_500_000);
         assert!(
             validate_pair(
                 -2_500_000,
@@ -355,5 +359,74 @@ mod tests {
             .is_ok()
         );
         db.link_transfer(out.id, inn.id, true).unwrap();
+    }
+
+    #[test]
+    fn foreign_currency_is_converted_and_requires_rate() {
+        let db = db();
+        let ledger = ledger(&db);
+        let vnd = db
+            .create_account(ledger, NewAccount::new("Visa", AccountType::CreditCard, "VND"))
+            .unwrap();
+        let usd = db
+            .create_account(ledger, NewAccount::new("USD", AccountType::Bank, "USD"))
+            .unwrap();
+
+        // USD on a VND account is allowed only with an explicit rate.
+        let missing = db.create_transaction(
+            ledger,
+            NewTransaction::new(vnd.id, -1_000)
+                .currency("USD")
+                .status(Status::Confirmed),
+        );
+        assert!(missing.is_err());
+
+        // $10.00 at 25.400,5 VND/USD = 254.005 VND.
+        let usd_charge = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(vnd.id, -1_000)
+                    .currency("USD")
+                    .fx_rate(50_801, 2)
+                    .status(Status::Confirmed)
+                    .occurred_date("2026-12-12"),
+            )
+            .unwrap();
+        assert_eq!(usd_charge.amount_minor, -1_000);
+        assert_eq!(usd_charge.currency, "USD");
+        assert_eq!(usd_charge.base_amount_minor, -254_005);
+        assert_eq!(usd_charge.fx_rate_num, Some(50_801));
+        assert_eq!(usd_charge.fx_rate_den, Some(2));
+        assert_eq!(db.account_balance(vnd.id).unwrap(), -254_005);
+        // Rate is remembered for the day.
+        assert_eq!(
+            db.latest_fx_rate("USD", "VND", Some("2026-12-12")).unwrap(),
+            Some((50_801, 2))
+        );
+
+        // Foreign accounts keep their own currency and need a rate too.
+        assert!(
+            db.create_transaction(ledger, NewTransaction::new(usd.id, 1_000))
+                .is_err()
+        );
+        let cny = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(usd.id, 1_000)
+                    .currency("CNY")
+                    .fx_rate(3_500, 1),
+            );
+        assert!(cny.is_err(), "USD account must not accept CNY rows");
+
+        // A VND row on a VND account needs no rate and keeps base = amount.
+        let plain = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(vnd.id, -45_000).status(Status::Confirmed),
+            )
+            .unwrap();
+        assert_eq!(plain.base_amount_minor, -45_000);
+        assert_eq!(plain.fx_rate_num, None);
+        assert_eq!(db.account_balance(vnd.id).unwrap(), -299_005);
     }
 }

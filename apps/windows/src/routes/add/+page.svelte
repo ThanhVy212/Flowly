@@ -4,6 +4,7 @@
     addTransaction,
     deleteTransaction,
     isTauri,
+    latestFxRate,
     listAccounts,
     listCategories,
     listTransactions,
@@ -12,7 +13,17 @@
     readReceipt
   } from '$lib/backend';
   import DateField from '$lib/DateField.svelte';
-  import { formatDate, formatMoney, parseAmountMinor, todayIso } from '$lib/format';
+  import {
+    convertToVnd,
+    currencyExponent,
+    formatDate,
+    formatDual,
+    formatMoney,
+    fxRateToInput,
+    parseAmountMinor,
+    parseFxRate,
+    todayIso
+  } from '$lib/format';
   import { message } from '$lib/state.svelte';
   import type { AccountDto, CategoryDto, NotificationBatchItemDto, TxnDto } from '$lib/types';
 
@@ -26,6 +37,9 @@
   let saving = $state(false);
 
   let accountId = $state('');
+  let txnCurrency = $state('VND');
+  let fxRate = $state('');
+  let ratePrefillNote = $state<string | null>(null);
   let amount = $state('');
   let date = $state(todayIso());
   let note = $state('');
@@ -56,6 +70,8 @@
 
   type FormSnapshot = {
     accountId: string;
+    txnCurrency: string;
+    fxRate: string;
     amount: string;
     date: string;
     note: string;
@@ -67,6 +83,61 @@
     reimbursable: boolean;
     status: 'pending' | 'confirmed';
   };
+
+  function allowedCurrencies(account?: AccountDto): string[] {
+    const code = account?.currency ?? 'VND';
+    return code === 'VND' ? ['VND', 'USD', 'CNY'] : [code];
+  }
+
+  let selectedAccount = $derived(accounts.find((account) => account.id === accountId));
+  let currencyChoices = $derived(allowedCurrencies(selectedAccount));
+  let needsFxRate = $derived(txnCurrency !== 'VND');
+  let parsedRate = $derived(needsFxRate ? parseFxRate(fxRate) : null);
+  let amountPreviewMinor = $derived(parseAmountMinor(amount, txnCurrency));
+  let convertedPreviewMinor = $derived(
+    needsFxRate && amountPreviewMinor !== null && parsedRate
+      ? convertToVnd(amountPreviewMinor, txnCurrency, parsedRate)
+      : null
+  );
+
+  function minorToInput(minor: number, currency: string): string {
+    const exponent = currencyExponent(currency);
+    const sign = minor < 0 ? '-' : '';
+    const abs = Math.abs(minor);
+    if (exponent === 0) return `${sign}${abs}`;
+    const factor = 10 ** exponent;
+    const whole = Math.floor(abs / factor);
+    const frac = String(abs % factor).padStart(exponent, '0');
+    return `${sign}${whole}.${frac}`;
+  }
+
+  async function setCurrency(next: string) {
+    if (!allowedCurrencies(selectedAccount).includes(next)) return;
+    txnCurrency = next;
+    ratePrefillNote = null;
+    if (next === 'VND') {
+      fxRate = '';
+      return;
+    }
+    fxRate = '';
+    try {
+      const rate = await latestFxRate(next, date);
+      if (rate && txnCurrency === next && !fxRate) {
+        fxRate = fxRateToInput({ num: rate.rateNum, den: rate.rateDen });
+        ratePrefillNote = `Đã điền tỷ giá gần nhất cho 1 ${next} (có thể sửa).`;
+      }
+    } catch {
+      // Prefill is best-effort; the user can still type the rate.
+    }
+  }
+
+  function onAccountChange(event: Event) {
+    const nextId = (event.currentTarget as HTMLSelectElement).value;
+    accountId = nextId;
+    const account = accounts.find((item) => item.id === nextId);
+    const code = account?.currency ?? 'VND';
+    void setCurrency(code === 'VND' ? 'VND' : code);
+  }
 
   let visibleCategories = $derived(
     categories.filter((category) => {
@@ -105,6 +176,8 @@
           remembered && accounts.some((account) => account.id === remembered)
             ? remembered
             : accounts[0].id;
+        const account = accounts.find((item) => item.id === accountId);
+        await setCurrency(account?.currency ?? 'VND');
       }
     } catch (err) {
       error = message(err);
@@ -129,19 +202,39 @@
       error = 'Nhập số tiền (ví dụ -45.000 hoặc 1.500.000).';
       return;
     }
+    if (txnCurrency !== 'VND') {
+      if (!fxRate.trim()) {
+        error = `Nhập tỷ giá VND cho 1 ${txnCurrency} (ví dụ 25400).`;
+        return;
+      }
+      if (!parseFxRate(fxRate)) {
+        error = 'Tỷ giá không hợp lệ — ví dụ 25400 hoặc 25400,5.';
+        return;
+      }
+    }
     saving = true;
     try {
-      // Soft duplicate check (same account, same signed amount, date ±1 day,
-      // same note or one missing). Warns once; pressing save again proceeds.
-      const signature = [accountId, amount.trim(), date, note.trim().toLowerCase()].join('|');
+      // Soft duplicate check (same account, same currency and signed amount,
+      // date ±1 day, same note or one missing). Warns once; pressing save again proceeds.
+      const signature = [
+        accountId,
+        txnCurrency,
+        amount.trim(),
+        date,
+        note.trim().toLowerCase()
+      ].join('|');
       if (duplicateSignature !== signature) {
-        const currency = accounts.find((account) => account.id === accountId)?.currency ?? 'VND';
-        const amountMinor = parseAmountMinor(amount, currency);
+        const amountMinor = parseAmountMinor(amount, txnCurrency);
         if (amountMinor !== null) {
           const recent = await listTransactions(200);
           const wantedNote = normalizeNote(note);
           const match = recent.find((item) => {
-            if (item.accountId !== accountId || item.amountMinor !== amountMinor) return false;
+            if (
+              item.accountId !== accountId ||
+              item.currency !== txnCurrency ||
+              item.amountMinor !== amountMinor
+            )
+              return false;
             const diff = Math.abs(
               new Date(`${date}T00:00:00Z`).getTime() -
                 new Date(`${item.occurredDate}T00:00:00Z`).getTime()
@@ -152,7 +245,7 @@
           });
           if (match) {
             duplicateHint =
-              `Có thể trùng giao dịch đã có: ${formatMoney(match.amountMinor, match.currency)}` +
+              `Có thể trùng giao dịch đã có: ${formatDual(match.amountMinor, match.currency, match.baseAmountMinor)}` +
               ` ngày ${formatDate(match.occurredDate)}` +
               `${match.note ? ` — ${match.note}` : ''} (${match.status === 'pending' ? 'chờ duyệt' : 'đã duyệt'}).`;
             duplicateSignature = signature;
@@ -162,6 +255,8 @@
       }
       const snapshot: FormSnapshot = {
         accountId,
+        txnCurrency,
+        fxRate,
         amount,
         date,
         note,
@@ -184,19 +279,21 @@
         invoiceNumber: scope === 'business' ? invoiceNumber.trim() || undefined : undefined,
         vat: scope === 'business' ? vat.trim() || undefined : undefined,
         reimbursable: scope === 'business' ? reimbursable : undefined,
-        confirm: status === 'confirmed'
+        confirm: status === 'confirmed',
+        currency: txnCurrency,
+        fxRate: txnCurrency === 'VND' ? undefined : fxRate.trim()
       });
       const tags = [
         txn.status === 'pending' ? 'chờ duyệt' : 'đã duyệt',
         txn.scope === 'business' ? 'chi phí doanh nghiệp' : txn.scope === 'personal' ? 'cá nhân' : null
       ].filter(Boolean);
-      notice = `Đã lưu ${formatMoney(txn.amountMinor, txn.currency)} — ${tags.join(', ')}.`;
+      notice = `Đã lưu ${formatDual(txn.amountMinor, txn.currency, txn.baseAmountMinor)} — ${tags.join(', ')}.`;
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('xu-last-account', accountId);
       }
       lastSaved = {
         id: txn.id,
-        label: `${formatMoney(txn.amountMinor, txn.currency)} ngày ${formatDate(txn.occurredDate)}`,
+        label: `${formatDual(txn.amountMinor, txn.currency, txn.baseAmountMinor)} ngày ${formatDate(txn.occurredDate)}`,
         snapshot
       };
       duplicateHint = null;
@@ -230,6 +327,9 @@
       await deleteTransaction(saved.id);
       const s = saved.snapshot;
       accountId = s.accountId;
+      txnCurrency = s.txnCurrency;
+      fxRate = s.fxRate;
+      ratePrefillNote = null;
       amount = s.amount;
       date = s.date;
       note = s.note;
@@ -260,13 +360,19 @@
   function potentialDuplicate(
     recent: TxnDto[],
     accountId: string,
+    currency: string,
     amountMinor: number,
     date: string,
     note: string
   ): TxnDto | undefined {
     const wantedNote = normalizeNote(note);
     return recent.find((item) => {
-      if (item.accountId !== accountId || item.amountMinor !== amountMinor) return false;
+      if (
+        item.accountId !== accountId ||
+        item.currency !== currency ||
+        item.amountMinor !== amountMinor
+      )
+        return false;
       const diff = Math.abs(
         new Date(`${date}T00:00:00Z`).getTime() - new Date(`${item.occurredDate}T00:00:00Z`).getTime()
       );
@@ -333,10 +439,20 @@
         if (scope === 'business') businessParty = fields.seller;
       }
       if (fields.date) date = fields.date;
-      if (fields.totalMinor !== null) amount = vnd(-fields.totalMinor);
+      const detected = fields.currency || 'VND';
+      const account = accounts.find((item) => item.id === accountId);
+      const allowed = allowedCurrencies(account);
+      ocrWarnings = [...fields.warnings];
+      if (!allowed.includes(detected)) {
+        ocrWarnings.push(
+          `Hóa đơn ghi ${detected} nhưng tài khoản ${account?.name ?? ''} dùng ${account?.currency ?? 'VND'} — không tự điền số tiền; hãy nhập tay hoặc chọn tài khoản VND.`
+        );
+      } else {
+        await setCurrency(detected);
+        if (fields.totalMinor !== null) amount = minorToInput(-fields.totalMinor, detected);
+        if (fields.vatMinor !== null) vat = minorToInput(fields.vatMinor, detected);
+      }
       if (fields.invoiceNumber) invoiceNumber = fields.invoiceNumber;
-      if (fields.vatMinor !== null) vat = vnd(fields.vatMinor);
-      ocrWarnings = fields.warnings;
       ocrText = fields.rawText;
       ocrLanguage = fields.engineLanguage;
       if (fields.totalMinor === null) {
@@ -446,6 +562,9 @@
           accountName: '',
           currency: 'VND',
           amountMinor: other.parsed!.amountMinor,
+          baseAmountMinor: other.parsed!.amountMinor,
+          fxRateNum: null,
+          fxRateDen: null,
           occurredDate: other.parsed!.occurredDate ?? todayIso(),
           note: other.parsed!.note || null,
           status: 'pending',
@@ -459,8 +578,8 @@
           flag: null
         })) as TxnDto[];
         if (
-          potentialDuplicate(recent, accountId, parsed.amountMinor, date, parsed.note) ||
-          potentialDuplicate(earlier, accountId, parsed.amountMinor, date, parsed.note)
+          potentialDuplicate(recent, accountId, 'VND', parsed.amountMinor, date, parsed.note) ||
+          potentialDuplicate(earlier, accountId, 'VND', parsed.amountMinor, date, parsed.note)
         ) {
           duplicateIndexes.push(index);
         }
@@ -679,23 +798,64 @@
       <div class="form-grid">
         <div class="field">
           <label for="account">Tài khoản</label>
-          <select id="account" bind:value={accountId}>
+          <select id="account" bind:value={accountId} onchange={onAccountChange}>
             {#each accounts as account (account.id)}
               <option value={account.id}>{account.name} ({account.currency})</option>
             {/each}
           </select>
         </div>
         <div class="field">
-          <label for="amount">Số tiền</label>
+          <label for="txn-currency">Tiền tệ giao dịch</label>
+          <select
+            id="txn-currency"
+            value={txnCurrency}
+            onchange={(event) => setCurrency((event.currentTarget as HTMLSelectElement).value)}
+            disabled={currencyChoices.length <= 1}
+          >
+            {#each currencyChoices as code (code)}
+              <option value={code}>{code}</option>
+            {/each}
+          </select>
+          {#if selectedAccount && selectedAccount.currency === 'VND' && currencyChoices.length > 1}
+            <div class="hint-line">Thẻ Visa VND thanh toán ngoại tệ: chọn USD hoặc CNY.</div>
+          {/if}
+        </div>
+        <div class="field">
+          <label for="amount">Số tiền{needsFxRate ? ` (${txnCurrency})` : ''}</label>
           <input
             id="amount"
             bind:value={amount}
             inputmode="decimal"
-            placeholder="-45.000"
+            placeholder={needsFxRate ? '-12.50' : '-45.000'}
             autocomplete="off"
             aria-label="Số tiền"
           />
         </div>
+        {#if needsFxRate}
+          <div class="field">
+            <label for="fx-rate">Tỷ giá (VND cho 1 {txnCurrency})</label>
+            <input
+              id="fx-rate"
+              bind:value={fxRate}
+              inputmode="decimal"
+              placeholder="25400"
+              autocomplete="off"
+              aria-label={`Tỷ giá VND cho 1 ${txnCurrency}`}
+            />
+            {#if ratePrefillNote}
+              <div class="hint-line">{ratePrefillNote}</div>
+            {/if}
+            {#if parsedRate && amountPreviewMinor !== null && convertedPreviewMinor !== null}
+              <div class="hint-line">
+                Quy đổi: <strong>{formatMoney(convertedPreviewMinor, 'VND')}</strong>
+              </div>
+            {:else if fxRate.trim() && !parsedRate}
+              <div class="hint-line warn-text">
+                Tỷ giá không hợp lệ — ví dụ 25400 hoặc 25400,5.
+              </div>
+            {/if}
+          </div>
+        {/if}
         <div class="field">
           <label for="date">Ngày</label>
           <DateField id="date" bind:value={date} />
@@ -747,8 +907,14 @@
             <input id="invoice" bind:value={invoiceNumber} placeholder="HD-001" autocomplete="off" aria-label="Số hóa đơn" />
           </div>
           <div class="field">
-            <label for="vat">VAT đã gồm trong số tiền</label>
-            <input id="vat" bind:value={vat} inputmode="decimal" placeholder="181.818" aria-label="VAT" />
+            <label for="vat">VAT đã gồm trong số tiền{needsFxRate ? ` (${txnCurrency})` : ''}</label>
+            <input
+              id="vat"
+              bind:value={vat}
+              inputmode="decimal"
+              placeholder={needsFxRate ? '1.00' : '181.818'}
+              aria-label="VAT"
+            />
           </div>
           <div class="field checkbox">
             <input id="reimbursable" type="checkbox" bind:checked={reimbursable} />

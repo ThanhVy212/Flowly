@@ -10,6 +10,7 @@ pub struct Currency(String);
 impl Currency {
     pub const VND: &'static str = "VND";
     pub const USD: &'static str = "USD";
+    pub const CNY: &'static str = "CNY";
 
     pub fn new(code: impl AsRef<str>) -> Result<Self> {
         let code = code.as_ref().trim().to_ascii_uppercase();
@@ -41,6 +42,8 @@ impl Currency {
             "VND" => "₫",
             "USD" => "$",
             "EUR" => "€",
+            "CNY" => "¥",
+            "JPY" => "¥",
             _ => "",
         }
     }
@@ -150,6 +153,118 @@ impl Money {
     }
 }
 
+/// Convert a signed amount in `currency` minor units to whole VND using
+/// `1 foreign unit = rate_num / rate_den VND`, rounding half away from zero.
+/// VND amounts pass through unchanged.
+pub fn convert_to_vnd(
+    amount_minor: i64,
+    currency: &Currency,
+    rate_num: i64,
+    rate_den: i64,
+) -> Result<i64> {
+    if currency.code() == Currency::VND {
+        return Ok(amount_minor);
+    }
+    if rate_num <= 0 || rate_den <= 0 {
+        return Err(Error::Other("tỷ giá phải lớn hơn 0".into()));
+    }
+    let unit = 10_i128.pow(currency.minor_unit());
+    let numerator = (amount_minor as i128) * (rate_num as i128);
+    let denominator = (rate_den as i128) * unit;
+    let negative = numerator < 0;
+    let abs_num = numerator.abs();
+    let mut rounded = abs_num / denominator;
+    if (abs_num % denominator) * 2 >= denominator {
+        rounded += 1;
+    }
+    let signed = if negative { -rounded } else { rounded };
+    i64::try_from(signed).map_err(|_| Error::AmountOverflow)
+}
+
+/// Parse a user-entered FX rate (VND per 1 foreign unit) into an exact,
+/// reduced fraction. Accepts Vietnamese and English separators:
+/// `25.400`, `25.400,5`, `25400.5`, `3,512.5`.
+pub fn parse_rate_fraction(raw: &str) -> Option<(i64, i64)> {
+    let upper = raw.trim().to_uppercase();
+    let without_code = upper
+        .replace("VND", " ")
+        .replace('Đ', " ")
+        .replace('₫', " ");
+    if without_code.is_empty() || without_code.chars().any(|ch| ch.is_alphabetic()) {
+        return None;
+    }
+    let cleaned: String = without_code
+        .chars()
+        .filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == ',')
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let last_sep = cleaned.rfind(['.', ',']);
+    let sep_count = cleaned.chars().filter(|ch| *ch == '.' || *ch == ',').count();
+    let has_dot = cleaned.contains('.');
+    let has_comma = cleaned.contains(',');
+    let distinct = has_dot && has_comma;
+
+    let (int_part, frac_part) = match last_sep {
+        None => (cleaned.as_str(), ""),
+        Some(pos) => {
+            let digits_after = cleaned[pos + 1..]
+                .chars()
+                .filter(|ch| ch.is_ascii_digit())
+                .count();
+            if digits_after == 0 {
+                return None;
+            }
+            let decimal = if distinct {
+                true
+            } else if sep_count == 1 {
+                digits_after != 3 && digits_after <= 6 && pos > 0
+            } else {
+                false
+            };
+            if decimal {
+                (&cleaned[..pos], &cleaned[pos + 1..])
+            } else {
+                (cleaned.as_str(), "")
+            }
+        }
+    };
+
+    let int_digits: String = int_part.chars().filter(char::is_ascii_digit).collect();
+    let frac_digits: String = frac_part.chars().filter(char::is_ascii_digit).collect();
+    if int_digits.is_empty() && frac_digits.is_empty() {
+        return None;
+    }
+    let int_val: i128 = if int_digits.is_empty() {
+        0
+    } else {
+        int_digits.parse().ok()?
+    };
+    let den = 10_i128.checked_pow(frac_digits.len() as u32)?;
+    let frac_val: i128 = if frac_digits.is_empty() {
+        0
+    } else {
+        frac_digits.parse().ok()?
+    };
+    let mut num = int_val.checked_mul(den)?.checked_add(frac_val)?;
+    if num <= 0 {
+        return None;
+    }
+    let mut den = den;
+    let mut a = num;
+    let mut b = den;
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    let g = a.max(1);
+    num /= g;
+    den /= g;
+    Some((i64::try_from(num).ok()?, i64::try_from(den).ok()?))
+}
+
 fn group_digits(value: u64, minor_unit: u32) -> String {
     let factor = 10_u64.pow(minor_unit);
     let major = value / factor;
@@ -207,5 +322,39 @@ mod tests {
         assert_eq!(Money::vnd(-45_000).display(), "-45.000 ₫");
         let usd = Money::new(1_250, Currency::new("USD").unwrap());
         assert_eq!(usd.display(), "12,50 $");
+    }
+
+    #[test]
+    fn converts_foreign_amounts_to_vnd() {
+        let usd = Currency::new("USD").unwrap();
+        let cny = Currency::new("CNY").unwrap();
+        assert_eq!(convert_to_vnd(1_000, &usd, 25_400, 1).unwrap(), 254_000);
+        assert_eq!(convert_to_vnd(-1_000, &usd, 25_400, 1).unwrap(), -254_000);
+        assert_eq!(convert_to_vnd(1_000, &cny, 3_512, 1).unwrap(), 35_120);
+        // 25.400,5 VND/USD: $10.00 -> 254.005 VND.
+        assert_eq!(
+            convert_to_vnd(1_000, &usd, 50_801, 2).unwrap(),
+            254_005
+        );
+        // 1 cent * 25.400,5 = 254.005 VND -> rounds half away from zero.
+        assert_eq!(convert_to_vnd(1, &usd, 50_801, 2).unwrap(), 254);
+        // Rounding on a negative amount keeps the sign.
+        assert_eq!(convert_to_vnd(-1, &usd, 50_801, 2).unwrap(), -254);
+        assert_eq!(convert_to_vnd(-5_000_000, &Currency::vnd(), 0, 0).unwrap(), -5_000_000);
+        assert!(convert_to_vnd(1_000, &usd, 0, 1).is_err());
+    }
+
+    #[test]
+    fn parses_fx_rate_fractions() {
+        assert_eq!(parse_rate_fraction("25400"), Some((25_400, 1)));
+        assert_eq!(parse_rate_fraction("25.400"), Some((25_400, 1)));
+        assert_eq!(parse_rate_fraction("25 400"), Some((25_400, 1)));
+        assert_eq!(parse_rate_fraction("25.400,5"), Some((50_801, 2)));
+        assert_eq!(parse_rate_fraction("25400.5"), Some((50_801, 2)));
+        assert_eq!(parse_rate_fraction("3,512.5"), Some((7_025, 2)));
+        assert_eq!(parse_rate_fraction("3512 VND"), Some((3_512, 1)));
+        assert_eq!(parse_rate_fraction("0"), None);
+        assert_eq!(parse_rate_fraction("1 USD = 25400"), None);
+        assert_eq!(parse_rate_fraction(""), None);
     }
 }

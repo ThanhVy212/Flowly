@@ -267,7 +267,10 @@ fn totals_minor(db: &Db) -> Result<Vec<(String, i64)>> {
     let mut stmt = db.conn().prepare(
         "SELECT a.currency,
                 SUM(a.opening_balance_minor + COALESCE((
-                  SELECT SUM(t.amount_minor) FROM transactions t
+                  SELECT SUM(CASE WHEN a.currency = 'VND'
+                                  THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                                  ELSE t.amount_minor END)
+                  FROM transactions t
                   WHERE t.account_id = a.id AND t.status = 'confirmed'
                     AND t.deleted_at IS NULL AND t.merged_into_id IS NULL
                 ), 0))

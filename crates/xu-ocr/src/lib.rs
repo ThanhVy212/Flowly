@@ -89,10 +89,10 @@ pub fn parse_receipt_text(text: &str) -> ReceiptFields {
 
     let seller = find_seller(&lines);
     let date = find_date(&lines);
-    let total_minor = find_total(&lines);
-    let vat_minor = find_vat(&lines, total_minor);
-    let invoice_number = find_invoice_number(&lines);
     let currency = detect_currency(text).to_string();
+    let total_minor = find_total(&lines, &currency);
+    let vat_minor = find_vat(&lines, total_minor, &currency);
+    let invoice_number = find_invoice_number(&lines);
 
     if seller.is_none() {
         warnings.push("Không đọc được tên người bán — nhập tay nếu cần.".into());
@@ -132,7 +132,15 @@ fn digit_count(text: &str) -> usize {
 
 fn detect_currency(text: &str) -> &'static str {
     let upper = fold(text);
-    if upper.contains("USD") || upper.contains("US$") {
+    if upper.contains("CNY")
+        || upper.contains("RMB")
+        || upper.contains('¥')
+        || upper.contains('￥')
+        || upper.contains("元")
+        || upper.contains("人民币")
+    {
+        "CNY"
+    } else if upper.contains("USD") || upper.contains("US$") || upper.contains('$') {
         "USD"
     } else {
         "VND"
@@ -257,9 +265,16 @@ fn find_date(lines: &[&str]) -> Option<String> {
     fallback
 }
 
-/// Parse a Vietnamese/English formatted number. Returns integer minor units;
-/// VND receipts have no decimals, so trailing 1–2 digit groups are rounded.
+/// Parse a Vietnamese/English formatted number into the currency's minor
+/// units. VND receipts have no decimals, so trailing 1–2 digit groups are
+/// rounded; foreign currencies (USD/CNY) have 2 decimals, so a bare integer
+/// means whole units (`10` → 1000 cents) and `10.50` → 1050 cents.
+#[cfg(test)]
 fn parse_number(raw: &str) -> Option<i64> {
+    parse_number_for(raw, "VND")
+}
+
+fn parse_number_for(raw: &str, currency: &str) -> Option<i64> {
     let cleaned: String = raw
         .chars()
         .filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == ',' || *ch == '-')
@@ -294,10 +309,13 @@ fn parse_number(raw: &str) -> Option<i64> {
         return None;
     }
     let mut value: i64 = integer_digits.parse().ok()?;
+    let foreign = currency != "VND";
     if !decimal_part.is_empty() {
         let decimals: String = decimal_part.chars().filter(char::is_ascii_digit).collect();
         let cents: i64 = format!("{decimals:0<2}")[..2].parse().ok()?;
         value = value.saturating_mul(100).saturating_add(cents);
+    } else if foreign {
+        value = value.saturating_mul(100);
     }
     if negative {
         value = -value;
@@ -305,29 +323,38 @@ fn parse_number(raw: &str) -> Option<i64> {
     Some(value)
 }
 
-fn numbers_in(line: &str) -> Vec<i64> {
+fn numbers_in(line: &str, currency: &str) -> Vec<i64> {
     let re = Regex::new(r"-?\d[\d.,]*\d|-?\d").expect("static number regex");
     re.find_iter(line)
-        .filter_map(|m| parse_number(m.as_str()))
+        .filter_map(|m| parse_number_for(m.as_str(), currency))
         .collect()
 }
 
-fn find_total(lines: &[&str]) -> Option<i64> {
+fn total_range(currency: &str) -> std::ops::RangeInclusive<i64> {
+    if currency == "VND" {
+        1_000..=100_000_000_000
+    } else {
+        1..=10_000_000_000
+    }
+}
+
+fn find_total(lines: &[&str], currency: &str) -> Option<i64> {
     let mut best: Option<(i32, i64)> = None;
+    let range = total_range(currency);
     for (index, line) in lines.iter().enumerate() {
         let folded = fold(line);
         let Some(priority) = total_priority(&folded) else {
             continue;
         };
-        let mut values = numbers_in(line);
+        let mut values = numbers_in(line, currency);
         if values.is_empty() {
             if let Some(next) = lines.get(index + 1) {
-                values = numbers_in(next);
+                values = numbers_in(next, currency);
             }
         }
         let Some(value) = values
             .into_iter()
-            .filter(|v| (1_000..=100_000_000_000).contains(v))
+            .filter(|v| range.contains(v))
             .max()
         else {
             continue;
@@ -390,14 +417,14 @@ fn total_priority(folded: &str) -> Option<i32> {
         .max()
 }
 
-fn find_vat(lines: &[&str], total: Option<i64>) -> Option<i64> {
+fn find_vat(lines: &[&str], total: Option<i64>, currency: &str) -> Option<i64> {
     let mut candidate = None;
     for (index, line) in lines.iter().enumerate() {
         let folded = fold(line);
         if !(folded.contains("VAT") || folded.contains("THUE GTGT") || folded.contains("GTGT")) {
             continue;
         }
-        let values = numbers_in(line);
+        let values = numbers_in(line, currency);
         // "VAT 10%" is a rate, not an amount. If the line also prints an
         // amount, numbers_in() sees both; reject the percentage-looking value.
         let value = values.into_iter().filter(|value| *value > 0).find(|value| {
@@ -421,7 +448,10 @@ fn find_vat(lines: &[&str], total: Option<i64>) -> Option<i64> {
             {
                 continue;
             }
-            if let Some(value) = numbers_in(next).into_iter().find(|value| *value > 0) {
+            if let Some(value) = numbers_in(next, currency)
+                .into_iter()
+                .find(|value| *value > 0)
+            {
                 candidate = Some(value);
             }
         }
@@ -534,5 +564,35 @@ mod tests {
         // 0.914 kg is a weight, not money; no printed total must stay empty.
         let text = "OVI\ncam sånh (kg)\n0.914\nPhil thanh toån:\n";
         assert_eq!(parse_receipt_text(text).total_minor, None);
+    }
+
+    #[test]
+    fn parses_foreign_currency_receipts() {
+        let text = "ACME STORE\nDate: 01/02/2026\nInvoice: INV-2026\nSubtotal 8.50\nVAT 1.70\nTOTAL USD 10.00\n";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.currency, "USD");
+        assert_eq!(fields.total_minor, Some(1_000));
+        assert_eq!(fields.vat_minor, Some(170));
+
+        let text = "BILL\nTổng cộng: $10\n";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.currency, "USD");
+        assert_eq!(fields.total_minor, Some(1_000));
+
+        let text = "上海餐厅\n日期 03/04/2026\nTOTAL ¥88.50\n";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.currency, "CNY");
+        assert_eq!(fields.total_minor, Some(8_850));
+
+        let text = "SHOP\nGrand Total: 1,234.56 USD\n";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.currency, "USD");
+        assert_eq!(fields.total_minor, Some(123_456));
+
+        // VND parsing stays unchanged.
+        let text = "QUAN CAFE\nTổng: 45.000\n";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.currency, "VND");
+        assert_eq!(fields.total_minor, Some(45_000));
     }
 }

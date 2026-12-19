@@ -63,6 +63,9 @@ const txns: TxnDto[] = [
     accountName: 'MB Bank',
     currency: 'VND',
     amountMinor: -45_000,
+    baseAmountMinor: -45_000,
+    fxRateNum: null,
+    fxRateDen: null,
     occurredDate: todayIso(),
     note: 'GRAB* RIDE',
     status: 'confirmed',
@@ -81,6 +84,9 @@ const txns: TxnDto[] = [
     accountName: 'MB Bank',
     currency: 'VND',
     amountMinor: -200_000,
+    baseAmountMinor: -200_000,
+    fxRateNum: null,
+    fxRateDen: null,
     occurredDate: todayIso(),
     note: 'Chuyển đến MoMo',
     status: 'confirmed',
@@ -99,6 +105,9 @@ const txns: TxnDto[] = [
     accountName: 'MoMo',
     currency: 'VND',
     amountMinor: 200_000,
+    baseAmountMinor: 200_000,
+    fxRateNum: null,
+    fxRateDen: null,
     occurredDate: todayIso(),
     note: 'Nhận từ MB Bank',
     status: 'confirmed',
@@ -117,11 +126,35 @@ const txns: TxnDto[] = [
     accountName: 'MB Bank',
     currency: 'VND',
     amountMinor: -89_000,
+    baseAmountMinor: -89_000,
+    fxRateNum: null,
+    fxRateDen: null,
     occurredDate: todayIso(),
     note: 'WINMART THAO DIEN',
     status: 'pending',
     category: null,
     scope: null,
+    businessParty: null,
+    invoiceNumber: null,
+    vatMinor: null,
+    reimbursable: false,
+    reportedAt: null,
+    flag: null
+  },
+  {
+    id: 'demo-txn-5',
+    accountId: 'demo-mb',
+    accountName: 'MB Bank (Visa)',
+    currency: 'USD',
+    amountMinor: -2_000,
+    baseAmountMinor: -508_000,
+    fxRateNum: 25_400,
+    fxRateDen: 1,
+    occurredDate: todayIso(),
+    note: 'NETFLIX (USD)',
+    status: 'confirmed',
+    category: 'Hoá đơn',
+    scope: 'personal',
     businessParty: null,
     invoiceNumber: null,
     vatMinor: null,
@@ -141,7 +174,12 @@ const businessRows: BusinessReportDto['rows'] = [
     businessParty: 'Công ty TNHH ABC',
     invoiceNumber: 'HD-001',
     vatMinor: 1_636_364,
+    vatBaseMinor: 1_636_364,
+    currency: 'VND',
     amountMinor: -18_000_000,
+    baseAmountMinor: -18_000_000,
+    fxRateNum: null,
+    fxRateDen: null,
     reimbursable: false,
     reportedAt: null
   },
@@ -154,7 +192,30 @@ const businessRows: BusinessReportDto['rows'] = [
     businessParty: 'Nguyễn Văn Hùng',
     invoiceNumber: null,
     vatMinor: 0,
+    vatBaseMinor: 0,
+    currency: 'VND',
     amountMinor: -2_000_000,
+    baseAmountMinor: -2_000_000,
+    fxRateNum: null,
+    fxRateDen: null,
+    reimbursable: true,
+    reportedAt: null
+  },
+  {
+    id: 'demo-biz-3',
+    occurredDate: `${todayIso().slice(0, 7)}-10`,
+    note: 'Hóa đơn AWS tháng này',
+    categoryName: 'Thiết bị, dụng cụ',
+    accountName: 'MB Bank (Visa)',
+    businessParty: 'Amazon Web Services',
+    invoiceNumber: 'INV-2026-09',
+    vatMinor: 1_000,
+    vatBaseMinor: 254_000,
+    currency: 'USD',
+    amountMinor: -12_000,
+    baseAmountMinor: -3_048_000,
+    fxRateNum: 25_400,
+    fxRateDen: 1,
     reimbursable: true,
     reportedAt: null
   }
@@ -185,7 +246,7 @@ export function demoStatus(): StatusDto {
     ledgerName: 'Cá nhân',
     deviceId: 'demo-device',
     cipher: '4.21.0 community',
-    schemaVersion: 2,
+    schemaVersion: 3,
     pendingCount: 1,
     backupStale: true,
     lastBackupAt: null
@@ -305,11 +366,19 @@ export function demoBusinessReport(month: string): BusinessReportDto {
     to: `${prefix}-28`,
     rows,
     rowCount: rows.length,
-    totalMinor: rows.reduce((sum, row) => sum - row.amountMinor, 0),
-    vatMinor: rows.reduce((sum, row) => sum + row.vatMinor, 0),
+    totalMinor: rows.reduce((sum, row) => sum - row.baseAmountMinor, 0),
+    vatMinor: rows.reduce((sum, row) => sum + row.vatBaseMinor, 0),
     reimbursableMinor: rows
       .filter((row) => row.reimbursable)
-      .reduce((sum, row) => sum - row.amountMinor, 0),
+      .reduce((sum, row) => sum - row.baseAmountMinor, 0),
     reportedCount: rows.filter((row) => row.reportedAt).length
   };
+}
+
+export function demoLatestFxRate(base: string): { rateNum: number; rateDen: number } | null {
+  return base === 'USD'
+    ? { rateNum: 25_400, rateDen: 1 }
+    : base === 'CNY'
+      ? { rateNum: 3_512, rateDen: 1 }
+      : null;
 }

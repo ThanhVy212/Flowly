@@ -9,10 +9,10 @@ publish.workspace = true
 rusqlite = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+xu-domain = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-xu-domain = { workspace = true }
 xu-storage = { workspace = true }
 
 [features]

@@ -133,12 +133,19 @@ impl Db {
         let account = self
             .get_account(account_id)?
             .ok_or_else(|| StorageError::NotFound(format!("account {account_id}")))?;
-        let sum: i64 = self.conn().query_row(
+        // Balances are kept in the account's own currency: VND accounts sum
+        // the converted VND base (foreign-original charges on a VND card);
+        // foreign accounts sum their original-currency amounts.
+        let sql = if account.currency == Currency::VND {
+            "SELECT COALESCE(SUM(base_amount_minor), 0) FROM transactions
+             WHERE account_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL"
+        } else {
             "SELECT COALESCE(SUM(amount_minor), 0) FROM transactions
-             WHERE account_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL",
-            [account_id.to_string()],
-            |row| row.get(0),
-        )?;
+             WHERE account_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL"
+        };
+        let sum: i64 = self
+            .conn()
+            .query_row(sql, [account_id.to_string()], |row| row.get(0))?;
         Ok(account.opening_balance_minor + sum)
     }
 

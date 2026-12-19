@@ -42,6 +42,9 @@ export interface TxnDto {
   accountName: string;
   currency: string;
   amountMinor: number;
+  baseAmountMinor: number;
+  fxRateNum: number | null;
+  fxRateDen: number | null;
   occurredDate: string;
   note: string | null;
   status: string;
@@ -130,9 +133,19 @@ export interface BusinessRowDto {
   businessParty: string | null;
   invoiceNumber: string | null;
   vatMinor: number;
+  vatBaseMinor: number;
+  currency: string;
   amountMinor: number;
+  baseAmountMinor: number;
+  fxRateNum: number | null;
+  fxRateDen: number | null;
   reimbursable: boolean;
   reportedAt: string | null;
+}
+
+export interface FxRateDto {
+  rateNum: number;
+  rateDen: number;
 }
 
 export interface BusinessReportDto {

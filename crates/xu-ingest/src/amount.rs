@@ -15,11 +15,19 @@ pub fn parse_amount_minor(raw: &str, currency: &Currency) -> Option<i64> {
         .replace("VND", " ")
         .replace("VNĐ", " ")
         .replace("USD", " ")
+        .replace("US$", " ")
+        .replace("CNY", " ")
+        .replace("RMB", " ")
+        .replace("CN¥", " ")
+        .replace("人民币", " ")
+        .replace('元', " ")
         .replace("EUR", " ")
         .replace("JPY", " ")
         .replace("GBP", " ")
         .replace('Đ', " ")
-        .replace('₫', " ");
+        .replace('₫', " ")
+        .replace('¥', " ")
+        .replace('￥', " ");
     if without_codes.chars().any(|c| c.is_alphabetic()) {
         return None;
     }
@@ -120,5 +128,10 @@ mod tests {
         assert_eq!(parse_amount_minor("1.234,56", &usd), Some(123_456));
         assert_eq!(parse_amount_minor("12", &usd), Some(1_200));
         assert_eq!(parse_amount_minor("45,000", &usd), Some(4_500_000));
+        assert_eq!(parse_amount_minor("10.5", &usd), Some(1_050));
+        assert_eq!(parse_amount_minor("$10.50", &usd), Some(1_050));
+        let cny = Currency::new("CNY").unwrap();
+        assert_eq!(parse_amount_minor("¥88.50", &cny), Some(8_850));
+        assert_eq!(parse_amount_minor("CNY 100", &cny), Some(10_000));
     }
 }

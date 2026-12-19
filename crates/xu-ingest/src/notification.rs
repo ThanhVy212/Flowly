@@ -52,6 +52,11 @@ pub fn parse_notification(text: &str) -> Result<ParsedNotification> {
             "chưa có nội dung tin nhắn để phân tích".to_string(),
         ));
     }
+    if let Some(code) = foreign_currency_marker(text) {
+        return Err(IngestError::Other(format!(
+            "tin nhắn có vẻ dùng ngoại tệ ({code}) — không tự động quy đổi sang VND và không lưu bừa; hãy nhập giao dịch ở mục Thêm với tỷ giá"
+        )));
+    }
     let folded = fold_ascii(text);
     let currency = Currency::vnd();
     let mut warnings = vec![
@@ -242,6 +247,26 @@ pub fn parse_notifications(text: &str) -> Vec<NotificationBatchItem> {
             },
         })
         .collect()
+}
+
+/// Pasted notifications are parsed as VND whole đồng. Detect obvious foreign
+/// currency markers so a USD/CNY amount is never silently stored as VND.
+fn foreign_currency_marker(text: &str) -> Option<&'static str> {
+    let upper = text.to_uppercase();
+    let cny = upper.contains("CNY")
+        || upper.contains("RMB")
+        || upper.contains('¥')
+        || upper.contains('￥')
+        || upper.contains('元')
+        || upper.contains("人民币");
+    if cny {
+        return Some("CNY");
+    }
+    let usd = upper.contains("USD") || upper.contains("US$") || upper.contains('$');
+    if usd {
+        return Some("USD");
+    }
+    None
 }
 
 fn preview_raw(text: &str) -> String {
@@ -691,6 +716,23 @@ mod tests {
         assert_eq!(items[1].line, 3);
         assert!(parse_notifications("   \n\n").is_empty());
         assert_eq!(parse_notifications("  \r\n  ").len(), 0);
+    }
+
+    #[test]
+    fn foreign_currency_notifications_are_rejected_not_parsed_as_vnd() {
+        for text in [
+            "Visa: TK 1234 -10.00 USD 12/12/2026 ND: AWS",
+            "Visa: -$10.50 12/12/2026 ND: NETFLIX",
+            "Visa: -CNY 88.50 12/12/2026 ND: ALIPAY",
+            "Visa: -¥88.50 12/12/2026 ND: TAOBAO",
+        ] {
+            let err = parse_notification(text).unwrap_err().to_string();
+            assert!(err.contains("ngoại tệ"), "unexpected error: {err}");
+        }
+        let items = parse_notifications("TK 1234 -10.00 USD ND: AWS");
+        assert_eq!(items.len(), 1);
+        assert!(items[0].parsed.is_none());
+        assert!(items[0].error.as_deref().unwrap().contains("ngoại tệ"));
     }
 
     #[test]

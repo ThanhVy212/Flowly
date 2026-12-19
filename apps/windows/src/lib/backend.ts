@@ -8,6 +8,7 @@ import type {
   BusinessReportDto,
   CategoryDto,
   CheckpointDriftDto,
+  FxRateDto,
   ImportPreviewDto,
   ImportReportDto,
   SaveProfileInput,
@@ -113,8 +114,22 @@ export async function addTransaction(input: {
   vat?: string;
   reimbursable?: boolean;
   confirm: boolean;
+  currency?: string;
+  fxRate?: string;
 }): Promise<TxnDto> {
   return call<TxnDto>('add_transaction', { ...input, reimbursable: input.reimbursable ?? false });
+}
+
+export async function latestFxRate(
+  base: string,
+  date?: string
+): Promise<FxRateDto | null> {
+  if (!isTauri) return demo.demoLatestFxRate(base);
+  return call<FxRateDto | null>('latest_fx_rate', {
+    base,
+    quote: 'VND',
+    date: date || null
+  });
 }
 
 export async function confirmTransactions(ids: string[]): Promise<number> {

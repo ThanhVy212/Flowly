@@ -20,7 +20,7 @@ use xu_analytics::{
 };
 use xu_categorize::{RuleInput, build_default_rules, matching_rule};
 use xu_domain::account::AccountType;
-use xu_domain::money::Currency;
+use xu_domain::money::{Currency, parse_rate_fraction};
 use xu_domain::timeutil::{date_to_string, now_local_date_string, parse_date};
 use xu_domain::transaction::{ExpenseScope, Status};
 use xu_ingest::amount::parse_amount_minor;
@@ -206,6 +206,9 @@ struct TxnDto {
     account_name: String,
     currency: String,
     amount_minor: i64,
+    base_amount_minor: i64,
+    fx_rate_num: Option<i64>,
+    fx_rate_den: Option<i64>,
     occurred_date: String,
     note: Option<String>,
     status: String,
@@ -325,9 +328,21 @@ struct BusinessRowDto {
     business_party: Option<String>,
     invoice_number: Option<String>,
     vat_minor: i64,
+    vat_base_minor: i64,
+    currency: String,
     amount_minor: i64,
+    base_amount_minor: i64,
+    fx_rate_num: Option<i64>,
+    fx_rate_den: Option<i64>,
     reimbursable: bool,
     reported_at: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FxRateDto {
+    rate_num: i64,
+    rate_den: i64,
 }
 
 #[derive(Serialize)]
@@ -477,6 +492,9 @@ fn txn_dtos(
                 .unwrap_or_else(|| "(tài khoản đã xoá)".to_string()),
             currency: txn.currency.clone(),
             amount_minor: txn.amount_minor,
+            base_amount_minor: txn.base_amount_minor,
+            fx_rate_num: txn.fx_rate_num,
+            fx_rate_den: txn.fx_rate_den,
             occurred_date: txn.occurred_date.clone(),
             note: txn.note.clone(),
             status: txn.status.as_str().to_string(),
@@ -702,24 +720,57 @@ fn add_transaction(
     vat: Option<String>,
     reimbursable: bool,
     confirm: bool,
+    currency: Option<String>,
+    fx_rate: Option<String>,
 ) -> std::result::Result<TxnDto, String> {
     with_db(&state, |db, ledger, _| {
         let account_id = parse_uuid(&account_id)?;
         let account = db
             .get_account(account_id)?
             .ok_or_else(|| anyhow!("không thấy tài khoản {account_id}"))?;
-        let currency = Currency::new(&account.currency)?;
+        let requested_currency = currency
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(account.currency.as_str());
+        let currency = Currency::new(requested_currency)?;
+        if currency.code() != account.currency && account.currency != Currency::VND {
+            bail!(
+                "tài khoản {} dùng {} — chỉ tài khoản VND mới nhập được ngoại tệ khác",
+                account.name,
+                account.currency
+            );
+        }
         let amount_minor = parse_amount_minor(amount.trim(), &currency)
             .ok_or_else(|| anyhow!("không đọc được số tiền: {amount}"))?;
         if amount_minor == 0 {
             bail!("số tiền phải khác 0");
         }
+        let fx_fraction = if currency.code() == Currency::VND {
+            None
+        } else {
+            let raw_rate = fx_rate
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "cần nhập tỷ giá VND cho 1 {} (ví dụ 25400)",
+                        currency.code()
+                    )
+                })?;
+            let (num, den) = parse_rate_fraction(raw_rate).ok_or_else(|| {
+                anyhow!("tỷ giá không hợp lệ: {raw_rate} — ví dụ 25400 hoặc 25400,5")
+            })?;
+            Some((num, den))
+        };
         let date = if date.trim().is_empty() {
             now_local_date_string()
         } else {
             date.trim().to_string()
         };
         let mut new = NewTransaction::new(account.id, amount_minor)
+            .currency(currency.code().to_string())
             .occurred_date(date.clone())
             .occurred_at(format!("{date}T00:00:00.000000Z"))
             .status(if confirm {
@@ -727,6 +778,9 @@ fn add_transaction(
             } else {
                 Status::Pending
             });
+        if let Some((num, den)) = fx_fraction {
+            new = new.fx_rate(num, den);
+        }
         if let Some(note) = note.filter(|value| !value.trim().is_empty()) {
             new = new.note(note.trim().to_string());
         }
@@ -753,6 +807,27 @@ fn add_transaction(
         }
         let txn = db.create_transaction(ledger.id, new)?;
         Ok(txn_dtos(db, ledger.id, &[txn])?.remove(0))
+    })
+}
+
+#[tauri::command]
+fn latest_fx_rate(
+    state: State<'_, AppState>,
+    base: String,
+    quote: Option<String>,
+    date: Option<String>,
+) -> std::result::Result<Option<FxRateDto>, String> {
+    with_db(&state, |db, _, _| {
+        let base = Currency::new(&base)?;
+        let quote = quote.unwrap_or_else(|| Currency::VND.to_string());
+        let quote = Currency::new(&quote)?;
+        let as_of = date
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        Ok(db
+            .latest_fx_rate(base.code(), quote.code(), as_of)?
+            .map(|(rate_num, rate_den)| FxRateDto { rate_num, rate_den }))
     })
 }
 
@@ -933,7 +1008,12 @@ fn business_report_dto(db: &Db, ledger_id: Uuid, month: Option<&str>) -> Result<
                 business_party: row.business_party,
                 invoice_number: row.invoice_number,
                 vat_minor: row.vat_minor,
+                vat_base_minor: row.vat_base_minor,
+                currency: row.currency,
                 amount_minor: row.amount_minor,
+                base_amount_minor: row.base_amount_minor,
+                fx_rate_num: row.fx_rate_num,
+                fx_rate_den: row.fx_rate_den,
                 reimbursable: row.reimbursable,
                 reported_at: row.reported_at,
             })
@@ -1336,6 +1416,7 @@ pub fn run() {
             list_categories,
             add_account,
             add_transaction,
+            latest_fx_rate,
             list_transactions,
             list_pending,
             confirm_transactions,

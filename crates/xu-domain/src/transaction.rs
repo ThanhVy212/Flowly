@@ -160,9 +160,15 @@ pub struct Transaction {
     pub id: Uuid,
     pub ledger_id: Uuid,
     pub account_id: Uuid,
-    /// Positive = money in, negative = money out. Integer minor units.
+    /// Positive = money in, negative = money out. Integer minor units in `currency`.
     pub amount_minor: i64,
     pub currency: String,
+    /// Signed VND value summarised by every report (equals `amount_minor` for
+    /// VND rows). Schema v3.
+    pub base_amount_minor: i64,
+    /// Snapshot rate for non-VND rows: 1 foreign unit = num/den VND. Schema v3.
+    pub fx_rate_num: Option<i64>,
+    pub fx_rate_den: Option<i64>,
     /// `None` = not classified yet. Schema v2.
     pub scope: Option<ExpenseScope>,
     pub business_party: Option<String>,
@@ -254,6 +260,9 @@ mod tests {
             account_id: Uuid::now_v7(),
             amount_minor: -45_000,
             currency: "VND".into(),
+            base_amount_minor: -45_000,
+            fx_rate_num: None,
+            fx_rate_den: None,
             scope: None,
             business_party: None,
             invoice_number: None,

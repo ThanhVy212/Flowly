@@ -6,12 +6,14 @@ Flowly (tên kỹ thuật trong mã nguồn: **Xu**) là ứng dụng quản lý
 cho người dùng Việt Nam: nhập giao dịch thủ công, nhập sao kê ngân hàng (CSV /
 Excel), đọc ảnh hóa đơn bằng OCR có sẵn của Windows, dán tin nhắn/thông báo
 ngân hàng, đọc email/SMS giao dịch theo template, chống trùng giữa các nguồn,
-tách chi tiêu cá nhân/doanh nghiệp, báo cáo thu/chi và **backup mã hóa có kiểm
-thử restore**. Kế hoạch gốc: [`plan-v3.md`](plan-v3.md).
+tách chi tiêu cá nhân/doanh nghiệp, báo cáo thu/chi, **quy đổi ngoại tệ
+USD/CNY sang VND** và **backup mã hóa có kiểm thử restore**. Kế hoạch gốc:
+[`plan-v3.md`](plan-v3.md).
 
 Trạng thái hiện tại: **Giai đoạn 1 (lõi + CLI) đã chạy được** và **khung UI
 Tauri 2 đã chạy thật trên máy này** (5 màn hình, DB SQLCipher, báo cáo cá nhân /
-doanh nghiệp). Giai đoạn 0 mới xong phần kỹ thuật. IMAP, PDF, parser sao kê
+doanh nghiệp, đa tiền tệ USD/CNY → VND). Giai đoạn 0 mới xong phần kỹ thuật.
+IMAP, PDF, parser sao kê
 thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có engine chạy
 được nhưng còn phụ thuộc gói ngôn ngữ Windows (xem
 [`docs/phase-0-go-no-go.md`](docs/phase-0-go-no-go.md)).
@@ -22,6 +24,7 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | --- | --- |
 | Schema P0 + migration + `op_log`/HLC | Xong (`docs/schema.sql`) |
 | Schema v2: `scope` cá nhân/doanh nghiệp + trường kế toán | Xong (`docs/schema-v2.sql`, migration tự động) |
+| Schema v3: đa tiền tệ — số tiền gốc + quy đổi VND + tỷ giá snapshot | Xong (`docs/schema-v3.sql`, migration tự động) |
 | SQLCipher (khóa 32 byte), WAL, foreign keys | Xong; đã mở DB mã hóa thật (`cipher_version = 4.21.0`) trên máy này bằng toolchain GNU |
 | Giao dịch: pending → confirm, sửa/xóa mềm, transfer, merge/unmerge | Xong, có test |
 | Import sao kê theo profile TOML (CSV/UTF-8/cp1258 + Excel `.xlsx/.xls/.xlsb/.ods`), **map cột từ file trong app** + fingerprint chống trùng + undo batch | Xong, có test |
@@ -29,6 +32,7 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Dedup chéo nguồn (merge 1-1, ambiguous → flag) | Xong cho luồng email/SMS |
 | Chuẩn hóa merchant + luật phân loại tiếng Việt | Xong, luật mặc định |
 | Báo cáo: số dư, dòng tiền, top danh mục, theo tháng, lệch checkpoint + panel **Đối soát số dư** ở Tổng quan | Xong (kèm chi tiết: khoản chờ duyệt & nghi thiếu dòng sao kê) |
+| Đa tiền tệ: hóa đơn/thẻ Visa USD, CNY → VND | Xong: nhập số ngoại tệ + tỷ giá, lưu snapshot; UI hiển thị **ngoại tệ + quy đổi VND**; báo cáo/tổng/CSV tính theo VND |
 | Tách chi tiêu cá nhân / doanh nghiệp + báo cáo kế toán CSV | Xong; có test và kiểm chứng qua CLI + UI |
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
@@ -199,6 +203,12 @@ xu --db D:\xu\xu.db pending
 xu --db D:\xu\xu.db confirm <id>
 xu --db D:\xu\xu.db txn transfer --from "MB Bank" --to "MoMo" --amount "200.000" --confirm
 
+# 3d. Giao dịch ngoại tệ (tài khoản VND nhập được USD/CNY; tỷ giá = VND cho 1 ngoại tệ)
+xu --db D:\xu\xu.db txn add --account "MB Bank" --currency USD --amount "-12.50" --rate "25.400" `
+  --note "NETFLIX (USD)"
+xu --db D:\xu\xu.db txn add --account "MB Bank" --currency CNY --amount "-100" --rate "3.512" `
+  --note "Hóa đơn Taobao"
+
 # 3b. Đọc hóa đơn từ ảnh (offline, Windows.Media.Ocr; không cần DB)
 xu ocr D:\hoadon\bill.jpg
 xu ocr D:\hoadon\bill.jpg --json     # để máy khác đọc
@@ -227,7 +237,8 @@ xu --db D:\xu\xu.db txn scope <id> personal
 xu --db D:\xu\xu.db report scope --year 2026
 xu --db D:\xu\xu.db report business --month 2026-12 --csv ke-toan.csv --mark-reported
 
-# CSV kế toán: UTF-8 có BOM (Excel), ngày dd/mm/yyyy, VAT đã nằm trong tổng.
+# CSV kế toán: UTF-8 có BOM (Excel), ngày dd/mm/yyyy, VAT đã nằm trong tổng;
+# dòng ngoại tệ có thêm cột tiền gốc, tỷ giá và cột VND vẫn là số nguyên.
 
 # 5b. Đối chiếu số dư thực tế (từ sao kê) với sổ
 xu --db D:\xu\xu.db checkpoint add --account "MB Bank" --balance "20.175.433"
@@ -241,6 +252,26 @@ xu --db D:\xu\xu-new.db backup restore D:\xu\backup-2026-12-12.xubk --yes
 ```
 
 `XU_DB` thay cho `--db`, `XU_DB_KEY` thay cho file khóa.
+
+## Ngoại tệ & tỷ giá
+
+- Giao dịch lưu **hai lớp**: `amount_minor` + `currency` (số gốc trên hóa đơn/thẻ,
+  ví dụ `12,50 $` hoặc `¥100,00`) và `base_amount_minor` (quy đổi VND dùng cho
+  tổng, số dư, báo cáo). Tỷ giá được chụp tại giao dịch
+  (`fx_rate_num / fx_rate_den`, 1 ngoại tệ = bao nhiêu VND) nên sửa tỷ giá sau
+  này không làm đổi lịch sử.
+- Giao dịch ngoại tệ **bắt buộc có tỷ giá**; không bao giờ ngầm coi 1 USD = 1 VND.
+  App không tự lấy tỷ giá từ internet.
+- UI hiển thị cả hai: `ngoại tệ: 10,00 $ · quy đổi: 254.000 ₫`. Ô nhập tay có
+  chọn tiền tệ, ô tỷ giá, xem trước quy đổi; tỷ giá gần nhất của cùng ngày được
+  gợi ý lại (bảng `fx_rates`, sửa được trước khi lưu).
+- Tài khoản ngoại tệ (USD/CNY) giữ số dư theo nguyên tệ; chỉ tài khoản VND mới
+  nhập được giao dịch USD/CNY (trường hợp thẻ Visa VND thanh toán ngoại tệ).
+- Báo cáo cá nhân/doanh nghiệp và CSV kế toán tổng hợp theo VND; CSV bổ sung cột
+  loại tiền gốc, tiền gốc, tỷ giá. OCR hóa đơn nhận diện VND/USD/CNY.
+- Giới hạn hiện tại: tin nhắn/thông báo ngân hàng có dấu hiệu ngoại tệ bị từ chối
+  (chỉ nhập tay/OCR); nhập sao kê tự động cho tài khoản ngoại tệ chưa hỗ trợ vì
+  thiếu tỷ giá từng dòng.
 
 ## Dữ liệu mẫu cần cấp (để làm parser thật)
 
@@ -297,6 +328,7 @@ Chi tiết: [`docs/threat-model.md`](docs/threat-model.md).
 
 - [`docs/schema.sql`](docs/schema.sql) — schema P0 đã freeze
 - [`docs/schema-v2.sql`](docs/schema-v2.sql) — migration 2: `scope` + trường kế toán
+- [`docs/schema-v3.sql`](docs/schema-v3.sql) — migration 3: đa tiền tệ, quy đổi VND, tỷ giá snapshot
 - [`docs/phase-0-source-matrix.md`](docs/phase-0-source-matrix.md) — nguồn dữ liệu & mẫu cần
 - [`docs/data-samples/README.md`](docs/data-samples/README.md) — cách cấp email/sao kê/MoMo và map thẻ
 - [`docs/phase-0-decision-log.md`](docs/phase-0-decision-log.md) — quyết định kỹ thuật

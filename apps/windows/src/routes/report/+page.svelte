@@ -7,7 +7,7 @@
     isTauri,
     pickSavePath
   } from '$lib/backend';
-  import { formatMoney, todayIso } from '$lib/format';
+  import { formatDual, formatMoney, todayIso } from '$lib/format';
   import { message } from '$lib/state.svelte';
   import type { BusinessReportDto, MonthlyScopePointDto, YearComparisonDto } from '$lib/types';
 
@@ -291,7 +291,8 @@
       <h2>Chi phí doanh nghiệp gửi kế toán</h2>
       <div class="sub">
         Chỉ gồm khoản chi đã duyệt, không tính chuyển khoản nội bộ. VAT đã bao gồm
-        trong tổng thanh toán.
+        trong tổng thanh toán. Dòng ngoại tệ hiển thị cả số gốc và quy đổi VND; CSV có thêm
+        cột tiền gốc và tỷ giá.
       </div>
     </div>
     <div class="report-toolbar" style="margin-bottom:0">
@@ -374,8 +375,16 @@
             <td class="muted">{row.categoryName ?? '—'}</td>
             <td>{row.businessParty ?? '—'}</td>
             <td class="muted">{row.invoiceNumber ?? '—'}</td>
-            <td class="num">{row.vatMinor > 0 ? formatMoney(row.vatMinor, business.currency) : '—'}</td>
-            <td class="num">{formatMoney(-row.amountMinor, business.currency)}</td>
+            <td class="num">
+              {#if row.vatMinor > 0}
+                {formatDual(row.vatMinor, row.currency, row.vatBaseMinor, business.currency)}
+              {:else}
+                —
+              {/if}
+            </td>
+            <td class="num">
+              {formatDual(-row.amountMinor, row.currency, -row.baseAmountMinor, business.currency)}
+            </td>
             <td>{row.reimbursable ? 'Có' : '—'}</td>
             <td>
               {#if row.reportedAt}

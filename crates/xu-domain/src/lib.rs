@@ -16,7 +16,7 @@ pub mod transfer;
 pub use error::{Error, Result};
 
 /// Bumped when the SQL schema changes in a breaking way.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Bumped when the op-log encoding changes.
 pub const OPLOG_FORMAT_VERSION: i64 = 1;

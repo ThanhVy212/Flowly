@@ -10,7 +10,14 @@
     monthRange
   } from '$lib/backend';
   import DateField from '$lib/DateField.svelte';
-  import { accountTypeLabel, formatDate, formatMoney, formatSigned, todayIso } from '$lib/format';
+  import {
+    accountTypeLabel,
+    formatDate,
+    formatDualSigned,
+    formatMoney,
+    formatSigned,
+    todayIso
+  } from '$lib/format';
   import { app, message } from '$lib/state.svelte';
   import type { CheckpointDriftDto, SummaryDto, TxnDto } from '$lib/types';
 
@@ -254,6 +261,7 @@
         <select id="acc-ccy" bind:value={accountCurrency}>
           <option value="VND">VND</option>
           <option value="USD">USD</option>
+          <option value="CNY">CNY</option>
         </select>
       </div>
       <div class="field">
@@ -449,7 +457,10 @@
 <div style="display:grid;grid-template-columns:2fr 1fr;gap:20px">
   <section class="panel">
     <h2>Giao dịch gần đây</h2>
-    <div class="sub">Mới nhất trước; giao dịch chờ duyệt không tính vào số dư.</div>
+    <div class="sub">
+      Mới nhất trước; giao dịch chờ duyệt không tính vào số dư. Ngoại tệ hiển thị cả số gốc và
+      quy đổi VND.
+    </div>
     {#if recent.length === 0}
       <div class="empty">Chưa có giao dịch. <a href="/add">Nhập tay →</a></div>
     {:else}
@@ -476,7 +487,7 @@
               </td>
               <td class="muted">{txn.accountName}</td>
               <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>
-                {formatSigned(txn.amountMinor, txn.currency)}
+                {formatDualSigned(txn.amountMinor, txn.currency, txn.baseAmountMinor)}
               </td>
               <td>
                 <span class="badge {txn.status}">{txn.status === 'pending' ? 'Chờ duyệt' : 'Đã duyệt'}</span>

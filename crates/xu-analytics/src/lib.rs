@@ -129,9 +129,17 @@ pub struct BusinessExpenseRow {
     pub account_name: String,
     pub business_party: Option<String>,
     pub invoice_number: Option<String>,
+    /// VAT in the transaction's original currency.
     pub vat_minor: i64,
-    /// Negative minor units (money out), as stored.
+    /// VAT converted to VND using the transaction's FX snapshot.
+    pub vat_base_minor: i64,
+    pub currency: String,
+    /// Signed amount in the original currency (negative = money out).
     pub amount_minor: i64,
+    /// Signed amount converted to VND using the transaction's FX snapshot.
+    pub base_amount_minor: i64,
+    pub fx_rate_num: Option<i64>,
+    pub fx_rate_den: Option<i64>,
     pub reimbursable: bool,
     pub reported_at: Option<String>,
 }
@@ -155,7 +163,11 @@ pub fn account_balances(conn: &Connection, ledger_id: Uuid) -> Result<Vec<Accoun
     let mut stmt = conn.prepare(
         "SELECT a.id, a.name, a.currency, a.opening_balance_minor,
                 a.opening_balance_minor + COALESCE(SUM(
-                  CASE WHEN t.status = 'confirmed' THEN t.amount_minor ELSE 0 END), 0),
+                  CASE WHEN t.status = 'confirmed' THEN
+                    CASE WHEN a.currency = 'VND'
+                         THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                         ELSE t.amount_minor END
+                  ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN t.status = 'confirmed' THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN t.status = 'pending' THEN 1 ELSE 0 END), 0)
          FROM accounts a
@@ -183,8 +195,8 @@ pub fn account_balances(conn: &Connection, ledger_id: Uuid) -> Result<Vec<Accoun
 /// Transfers and merged duplicates are excluded.
 pub fn cashflow(conn: &Connection, ledger_id: Uuid, from: &str, to: &str) -> Result<Cashflow> {
     let mut stmt = conn.prepare(
-        "SELECT COALESCE(SUM(CASE WHEN amount_minor > 0 THEN amount_minor ELSE 0 END), 0),
-                COALESCE(-SUM(CASE WHEN amount_minor < 0 THEN amount_minor ELSE 0 END), 0),
+        "SELECT COALESCE(SUM(CASE WHEN base_amount_minor > 0 THEN base_amount_minor ELSE 0 END), 0),
+                COALESCE(-SUM(CASE WHEN base_amount_minor < 0 THEN base_amount_minor ELSE 0 END), 0),
                 COUNT(*)
          FROM transactions
          WHERE ledger_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL
@@ -218,14 +230,14 @@ pub fn top_categories(
 ) -> Result<Vec<CategoryTotal>> {
     let mut stmt = conn.prepare(
         "SELECT c.id, COALESCE(c.name, 'Chưa phân loại'), COALESCE(c.kind, 'expense'),
-                SUM(ABS(t.amount_minor)), COUNT(*)
+                SUM(ABS(base_amount_minor)), COUNT(*)
          FROM transactions t
          LEFT JOIN categories c ON c.id = t.category_id
          WHERE t.ledger_id = ?1 AND t.status = 'confirmed' AND t.deleted_at IS NULL
            AND t.merged_into_id IS NULL AND t.transfer_group_id IS NULL
-           AND t.occurred_date BETWEEN ?2 AND ?3 AND t.amount_minor < 0
+           AND t.occurred_date BETWEEN ?2 AND ?3 AND t.base_amount_minor < 0
          GROUP BY c.id
-         ORDER BY SUM(ABS(t.amount_minor)) DESC
+         ORDER BY SUM(ABS(t.base_amount_minor)) DESC
          LIMIT ?4",
     )?;
     let rows = stmt.query_map(
@@ -252,8 +264,8 @@ pub fn monthly_series(
 ) -> Result<Vec<MonthlyPoint>> {
     let mut stmt = conn.prepare(
         "SELECT substr(occurred_date, 1, 7) AS month,
-                COALESCE(SUM(CASE WHEN amount_minor > 0 THEN amount_minor ELSE 0 END), 0),
-                COALESCE(-SUM(CASE WHEN amount_minor < 0 THEN amount_minor ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN base_amount_minor > 0 THEN base_amount_minor ELSE 0 END), 0),
+                COALESCE(-SUM(CASE WHEN base_amount_minor < 0 THEN base_amount_minor ELSE 0 END), 0)
          FROM transactions
          WHERE ledger_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL
            AND merged_into_id IS NULL AND transfer_group_id IS NULL
@@ -283,8 +295,11 @@ pub fn checkpoint_drift(conn: &Connection, ledger_id: Uuid) -> Result<Vec<Checkp
     let mut stmt = conn.prepare(
         "SELECT a.id, a.name, cp.as_of, cp.balance_minor, cp.currency,
                 a.opening_balance_minor + COALESCE(SUM(
-                  CASE WHEN t.status = 'confirmed' AND t.occurred_date <= cp.as_of
-                       THEN t.amount_minor ELSE 0 END), 0)
+                  CASE WHEN t.status = 'confirmed' AND t.occurred_date <= cp.as_of THEN
+                    CASE WHEN a.currency = 'VND'
+                         THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                         ELSE t.amount_minor END
+                  ELSE 0 END), 0)
          FROM accounts a
          JOIN (
            SELECT account_id, as_of, balance_minor, currency,
@@ -331,11 +346,15 @@ fn pending_rows_up_to(
     as_of: &str,
 ) -> Result<Vec<DriftPendingRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, occurred_date, note, amount_minor
-         FROM transactions
-         WHERE account_id = ?1 AND status = 'pending' AND deleted_at IS NULL
-           AND merged_into_id IS NULL AND occurred_date <= ?2
-         ORDER BY occurred_date, id",
+        "SELECT t.id, t.occurred_date, t.note,
+                CASE WHEN a.currency = 'VND'
+                     THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                     ELSE t.amount_minor END
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         WHERE t.account_id = ?1 AND t.status = 'pending' AND t.deleted_at IS NULL
+           AND t.merged_into_id IS NULL AND t.occurred_date <= ?2
+         ORDER BY t.occurred_date, t.id",
     )?;
     let rows = stmt.query_map(rusqlite::params![account_id.to_string(), as_of], |row| {
         Ok(DriftPendingRow {
@@ -358,12 +377,17 @@ fn statement_chain_gaps(
     as_of: &str,
 ) -> Result<Vec<StatementChainGap>> {
     let mut stmt = conn.prepare(
-        "SELECT occurred_date, amount_minor, balance_after_minor
-         FROM transactions
-         WHERE account_id = ?1 AND deleted_at IS NULL AND merged_into_id IS NULL
-           AND import_batch_id IS NOT NULL AND balance_after_minor IS NOT NULL
-           AND occurred_date <= ?2
-         ORDER BY occurred_date, id",
+        "SELECT t.occurred_date,
+                CASE WHEN a.currency = 'VND'
+                     THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                     ELSE t.amount_minor END,
+                t.balance_after_minor
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         WHERE t.account_id = ?1 AND t.deleted_at IS NULL AND t.merged_into_id IS NULL
+           AND t.import_batch_id IS NOT NULL AND t.balance_after_minor IS NOT NULL
+           AND t.occurred_date <= ?2
+         ORDER BY t.occurred_date, t.id",
     )?;
     let rows = stmt.query_map(rusqlite::params![account_id.to_string(), as_of], |row| {
         Ok((
@@ -423,16 +447,16 @@ pub fn net_worth(conn: &Connection, ledger_id: Uuid) -> Result<Vec<(String, i64)
 pub fn scope_split(conn: &Connection, ledger_id: Uuid, from: &str, to: &str) -> Result<ScopeSplit> {
     let mut stmt = conn.prepare(
         "SELECT
-           COALESCE(SUM(CASE WHEN amount_minor > 0 AND scope = 'personal'
-                             THEN amount_minor ELSE 0 END), 0),
-           COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope = 'personal'
-                              THEN amount_minor ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN amount_minor > 0 AND scope = 'business'
-                             THEN amount_minor ELSE 0 END), 0),
-           COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope = 'business'
-                              THEN amount_minor ELSE 0 END), 0),
-           COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope IS NULL
-                              THEN amount_minor ELSE 0 END), 0)
+           COALESCE(SUM(CASE WHEN base_amount_minor > 0 AND scope = 'personal'
+                             THEN base_amount_minor ELSE 0 END), 0),
+           COALESCE(-SUM(CASE WHEN base_amount_minor < 0 AND scope = 'personal'
+                              THEN base_amount_minor ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN base_amount_minor > 0 AND scope = 'business'
+                             THEN base_amount_minor ELSE 0 END), 0),
+           COALESCE(-SUM(CASE WHEN base_amount_minor < 0 AND scope = 'business'
+                              THEN base_amount_minor ELSE 0 END), 0),
+           COALESCE(-SUM(CASE WHEN base_amount_minor < 0 AND scope IS NULL
+                              THEN base_amount_minor ELSE 0 END), 0)
          FROM transactions
          WHERE ledger_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL
            AND merged_into_id IS NULL AND transfer_group_id IS NULL
@@ -467,13 +491,13 @@ pub fn monthly_scope_series(
 ) -> Result<Vec<MonthlyScopePoint>> {
     let mut stmt = conn.prepare(
         "SELECT substr(occurred_date, 1, 7) AS month,
-                COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope = 'personal'
-                                   THEN amount_minor ELSE 0 END), 0),
-                COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope = 'business'
-                                   THEN amount_minor ELSE 0 END), 0),
-                COALESCE(-SUM(CASE WHEN amount_minor < 0 AND scope IS NULL
-                                   THEN amount_minor ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN amount_minor > 0 THEN amount_minor ELSE 0 END), 0)
+                COALESCE(-SUM(CASE WHEN base_amount_minor < 0 AND scope = 'personal'
+                                   THEN base_amount_minor ELSE 0 END), 0),
+                COALESCE(-SUM(CASE WHEN base_amount_minor < 0 AND scope = 'business'
+                                   THEN base_amount_minor ELSE 0 END), 0),
+                COALESCE(-SUM(CASE WHEN base_amount_minor < 0 AND scope IS NULL
+                                   THEN base_amount_minor ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN base_amount_minor > 0 THEN base_amount_minor ELSE 0 END), 0)
          FROM transactions
          WHERE ledger_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL
            AND merged_into_id IS NULL AND transfer_group_id IS NULL
@@ -504,7 +528,8 @@ pub fn business_report(
     let mut stmt = conn.prepare(
         "SELECT t.id, t.occurred_date, t.note, c.name, a.name,
                 t.business_party, t.invoice_number, COALESCE(t.vat_minor, 0),
-                t.amount_minor, t.reimbursable, t.reported_at
+                t.amount_minor, t.currency, COALESCE(t.base_amount_minor, t.amount_minor),
+                t.fx_rate_num, t.fx_rate_den, t.reimbursable, t.reported_at
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN categories c ON c.id = t.category_id
@@ -514,33 +539,88 @@ pub fn business_report(
            AND t.occurred_date BETWEEN ?2 AND ?3
          ORDER BY t.occurred_date ASC, t.id ASC",
     )?;
-    let rows = stmt
-        .query_map(rusqlite::params![ledger_id.to_string(), from, to], |row| {
-            Ok(BusinessExpenseRow {
-                id: parse_uuid(row.get::<_, String>(0)?)?,
-                occurred_date: row.get(1)?,
-                note: row.get(2)?,
-                category_name: row.get(3)?,
-                account_name: row.get(4)?,
-                business_party: row.get(5)?,
-                invoice_number: row.get(6)?,
-                vat_minor: row.get(7)?,
-                amount_minor: row.get(8)?,
-                reimbursable: row.get::<_, i64>(9)? != 0,
-                reported_at: row.get(10)?,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut rows = Vec::new();
+    {
+        let mapped = stmt.query_map(rusqlite::params![ledger_id.to_string(), from, to], |row| {
+            Ok((
+                parse_uuid(row.get::<_, String>(0)?)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, i64>(10)?,
+                row.get::<_, Option<i64>>(11)?,
+                row.get::<_, Option<i64>>(12)?,
+                row.get::<_, i64>(13)? != 0,
+                row.get::<_, Option<String>>(14)?,
+            ))
+        })?;
+        for row in mapped {
+            let (
+                id,
+                occurred_date,
+                note,
+                category_name,
+                account_name,
+                business_party,
+                invoice_number,
+                vat_minor,
+                amount_minor,
+                currency,
+                base_amount_minor,
+                fx_rate_num,
+                fx_rate_den,
+                reimbursable,
+                reported_at,
+            ) = row?;
+            let vat_base_minor = if currency == "VND" {
+                vat_minor
+            } else {
+                match (fx_rate_num, fx_rate_den) {
+                    (Some(num), Some(den)) => {
+                        let cur = xu_domain::money::Currency::new(&currency)
+                            .map_err(|e| AnalyticsError::Other(e.to_string()))?;
+                        xu_domain::money::convert_to_vnd(vat_minor, &cur, num, den)
+                            .map_err(|e| AnalyticsError::Other(e.to_string()))?
+                    }
+                    _ => 0,
+                }
+            };
+            rows.push(BusinessExpenseRow {
+                id,
+                occurred_date,
+                note,
+                category_name,
+                account_name,
+                business_party,
+                invoice_number,
+                vat_minor,
+                vat_base_minor,
+                currency,
+                amount_minor,
+                base_amount_minor,
+                fx_rate_num,
+                fx_rate_den,
+                reimbursable,
+                reported_at,
+            });
+        }
+    }
 
     let mut total_minor = 0i64;
     let mut vat_minor = 0i64;
     let mut reimbursable_minor = 0i64;
     let mut reported_count = 0i64;
     for row in &rows {
-        total_minor += -row.amount_minor;
-        vat_minor += row.vat_minor;
+        total_minor += -row.base_amount_minor;
+        vat_minor += row.vat_base_minor;
         if row.reimbursable {
-            reimbursable_minor += -row.amount_minor;
+            reimbursable_minor += -row.base_amount_minor;
         }
         if row.reported_at.is_some() {
             reported_count += 1;
@@ -561,25 +641,36 @@ pub fn business_report(
 }
 
 /// CSV for the accountant: UTF-8 BOM so Excel opens Vietnamese correctly,
-/// integers in VND (no separators), dates as `dd/mm/yyyy`.
+/// VND integer columns (no separators), dates as `dd/mm/yyyy`, plus the
+/// original currency/amount/FX rate of each row for foreign-currency invoices.
 pub fn business_report_csv(report: &BusinessReport) -> String {
     let mut out = String::from("\u{feff}");
     out.push_str(
         "Ngày,Diễn giải,Nhóm chi phí,Nhà cung cấp/Nhân viên,Số hóa đơn,\
+         Loại tiền gốc,Tiền gốc,Tỷ giá (VND/1 ngoại tệ),\
          Tiền hàng (VND),VAT (VND),Tổng thanh toán (VND),Tài khoản,Hoàn ứng,\
          Đã gửi kế toán\r\n",
     );
     for row in &report.rows {
-        let total = -row.amount_minor;
-        let goods = total - row.vat_minor;
+        let total = -row.base_amount_minor;
+        let goods = total - row.vat_base_minor;
+        let currency = xu_domain::money::Currency::new(&row.currency).ok();
+        let original_amount = format_original_abs(row.amount_minor, currency.as_ref());
+        let rate = match (row.fx_rate_num, row.fx_rate_den) {
+            (Some(num), Some(den)) => format_rate(num, den),
+            _ => String::new(),
+        };
         let fields = [
             dmy(&row.occurred_date),
             row.note.clone().unwrap_or_default(),
             row.category_name.clone().unwrap_or_default(),
             row.business_party.clone().unwrap_or_default(),
             row.invoice_number.clone().unwrap_or_default(),
+            row.currency.clone(),
+            original_amount,
+            rate,
             goods.to_string(),
-            row.vat_minor.to_string(),
+            row.vat_base_minor.to_string(),
             total.to_string(),
             row.account_name.clone(),
             if row.reimbursable { "Có" } else { "Không" }.to_string(),
@@ -598,6 +689,9 @@ pub fn business_report_csv(report: &BusinessReport) -> String {
         String::new(),
         String::new(),
         String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
         total_goods.to_string(),
         report.vat_minor.to_string(),
         report.total_minor.to_string(),
@@ -608,6 +702,43 @@ pub fn business_report_csv(report: &BusinessReport) -> String {
     out.push_str(&totals.map(|field| csv_escape(&field)).join(","));
     out.push_str("\r\n");
     out
+}
+
+fn format_original_abs(amount_minor: i64, currency: Option<&xu_domain::money::Currency>) -> String {
+    let abs = amount_minor.unsigned_abs();
+    let decimals = currency.map(|c| c.minor_unit()).unwrap_or(0);
+    if decimals == 0 {
+        return abs.to_string();
+    }
+    let factor = 10u64.pow(decimals);
+    format!(
+        "{}.{:0width$}",
+        abs / factor,
+        abs % factor,
+        width = decimals as usize
+    )
+}
+
+fn format_rate(num: i64, den: i64) -> String {
+    if den == 0 {
+        return String::new();
+    }
+    let whole = num / den;
+    let mut rem = num % den;
+    if rem == 0 {
+        return whole.to_string();
+    }
+    let mut frac = String::new();
+    for _ in 0..6 {
+        rem *= 10;
+        let digit = rem / den;
+        frac.push_str(&digit.to_string());
+        rem %= den;
+        if rem == 0 {
+            break;
+        }
+    }
+    format!("{whole}.{frac}")
 }
 
 fn dmy(iso: &str) -> String {
@@ -1026,7 +1157,9 @@ mod tests {
 
         let csv = business_report_csv(&report);
         assert!(csv.starts_with('\u{feff}'));
-        assert!(csv.contains("Công ty TNHH ABC,HD-001,1818182,181818,2000000"));
+        assert!(csv.contains(
+            "Công ty TNHH ABC,HD-001,VND,2000000,,1818182,181818,2000000"
+        ));
         assert!(csv.contains("TỔNG CỘNG"));
 
         assert_eq!(
@@ -1045,5 +1178,161 @@ mod tests {
 
         let moved = db.get_transaction(business.id).unwrap().unwrap();
         assert_eq!(moved.scope, Some(ExpenseScope::Business));
+    }
+
+    #[test]
+    fn foreign_currency_rolls_up_to_vnd_in_reports_and_stays_original_on_foreign_account() {
+        use xu_domain::transaction::ExpenseScope;
+
+        let (db, ledger, _) = fixture();
+        let food = db.find_category(ledger, "Ăn uống").unwrap().unwrap();
+        let equipment = db
+            .find_category(ledger, "Thiết bị, dụng cụ")
+            .unwrap()
+            .unwrap();
+        let card = db
+            .create_account(
+                ledger,
+                NewAccount::new("Visa VND", AccountType::CreditCard, "VND"),
+            )
+            .unwrap();
+        let usd_wallet = db
+            .create_account(
+                ledger,
+                NewAccount {
+                    name: "USD wallet".into(),
+                    account_type: AccountType::Bank,
+                    currency: "USD".into(),
+                    opening_balance_minor: 100_000,
+                    opening_date: "2026-12-01".into(),
+                    institution: None,
+                    last4: None,
+                },
+            )
+            .unwrap();
+
+        // $10.00 business expense on the VND card at 25.400 VND/USD, VAT $5.00.
+        let usd = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(card.id, -1_000)
+                    .currency("USD")
+                    .fx_rate(25_400, 1)
+                    .occurred_date("2026-12-09")
+                    .status(Status::Confirmed)
+                    .scope(ExpenseScope::Business)
+                    .category(equipment.id)
+                    .business_party("AWS")
+                    .invoice_number("INV-9")
+                    .vat_minor(500)
+                    .reimbursable(true),
+            )
+            .unwrap();
+        assert_eq!(usd.base_amount_minor, -254_000);
+        // Personal USD spending on a foreign-currency account.
+        let usd_personal = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(usd_wallet.id, -2_000)
+                    .fx_rate(25_400, 1)
+                    .occurred_date("2026-12-10")
+                    .status(Status::Confirmed)
+                    .scope(ExpenseScope::Personal)
+                    .category(food.id),
+            )
+            .unwrap();
+        assert_eq!(usd_personal.base_amount_minor, -508_000);
+        // CNY expense on the VND card: ¥100.00 at 3.512 VND/CNY.
+        db.create_transaction(
+            ledger,
+            NewTransaction::new(card.id, -10_000)
+                .currency("CNY")
+                .fx_rate(3_512, 1)
+                .occurred_date("2026-12-11")
+                .status(Status::Confirmed)
+                .scope(ExpenseScope::Business)
+                .category(equipment.id),
+        )
+        .unwrap();
+
+        // Account balances stay in account currency.
+        let balances = account_balances(db.conn(), ledger).unwrap();
+        let card_bal = balances.iter().find(|b| b.account_id == card.id).unwrap();
+        assert_eq!(card_bal.balance_minor, -254_000 - 351_200);
+        let usd_bal = balances
+            .iter()
+            .find(|b| b.account_id == usd_wallet.id)
+            .unwrap();
+        assert_eq!(usd_bal.balance_minor, 98_000);
+        assert_eq!(
+            net_worth(db.conn(), ledger).unwrap(),
+            vec![
+                ("USD".to_string(), 98_000),
+                ("VND".to_string(), 10_800_000 - 605_200),
+            ]
+        );
+
+        // Spending reports use the converted VND base.
+        let flow = cashflow(db.conn(), ledger, "2026-12-01", "2026-12-31").unwrap();
+        assert_eq!(flow.expense_minor, 145_000 + 254_000 + 508_000 + 351_200);
+        let split = scope_split(db.conn(), ledger, "2026-12-09", "2026-12-11").unwrap();
+        assert_eq!(split.personal_expense_minor, 508_000);
+        assert_eq!(split.business_expense_minor, 254_000 + 351_200);
+        assert_eq!(split.unclassified_expense_minor, 0);
+        let top = top_categories(db.conn(), ledger, "2026-12-09", "2026-12-11", 5).unwrap();
+        let equip = top
+            .iter()
+            .find(|c| c.category_id == Some(equipment.id))
+            .unwrap();
+        assert_eq!(equip.total_minor, 254_000 + 351_200);
+
+        let report = business_report(db.conn(), ledger, "2026-12-01", "2026-12-31").unwrap();
+        assert_eq!(report.row_count, 2);
+        assert_eq!(report.total_minor, 254_000 + 351_200);
+        assert_eq!(report.vat_minor, 127_000);
+        assert_eq!(report.reimbursable_minor, 254_000);
+        let usd_row = report
+            .rows
+            .iter()
+            .find(|r| r.currency == "USD")
+            .unwrap();
+        assert_eq!(usd_row.amount_minor, -1_000);
+        assert_eq!(usd_row.vat_minor, 500);
+        assert_eq!(usd_row.vat_base_minor, 127_000);
+        assert_eq!(usd_row.base_amount_minor, -254_000);
+        let cny_row = report
+            .rows
+            .iter()
+            .find(|r| r.currency == "CNY")
+            .unwrap();
+        assert_eq!(cny_row.amount_minor, -10_000);
+        assert_eq!(cny_row.base_amount_minor, -351_200);
+        assert_eq!(cny_row.vat_base_minor, 0);
+
+        let csv = business_report_csv(&report);
+        assert!(csv.contains("AWS,INV-9,USD,10.00,25400,127000,127000,254000"));
+        assert!(csv.contains("CNY,100.00,3512,351200,0,351200"));
+        assert!(csv.contains(",605200,"));
+
+        // Drift on a foreign account is compared in USD, not converted VND.
+        db.insert_checkpoint(
+            ledger,
+            xu_storage::NewCheckpoint {
+                account_id: usd_wallet.id,
+                as_of: "2026-12-10".into(),
+                balance_minor: 98_000,
+                currency: "USD".into(),
+                source: "statement".into(),
+                import_batch_id: None,
+            },
+        )
+        .unwrap();
+        let drift = checkpoint_drift(db.conn(), ledger).unwrap();
+        let usd_drift = drift
+            .iter()
+            .find(|d| d.account_id == usd_wallet.id)
+            .unwrap();
+        assert_eq!(usd_drift.computed_minor, 98_000);
+        assert_eq!(usd_drift.delta_minor, 0);
     }
 }

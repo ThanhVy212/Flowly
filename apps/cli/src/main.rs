@@ -18,7 +18,7 @@ use xu_analytics::{
 };
 use xu_categorize::{RuleInput, build_default_rules, matching_rule};
 use xu_domain::account::AccountType;
-use xu_domain::money::{Currency, Money};
+use xu_domain::money::{Currency, Money, parse_rate_fraction};
 use xu_domain::timeutil::now_local_date_string;
 use xu_domain::transaction::{ExpenseScope, Source, Status};
 use xu_domain::{OPLOG_FORMAT_VERSION, SCHEMA_VERSION};
@@ -208,6 +208,9 @@ enum TxnCmd {
         amount: String,
         #[arg(long)]
         currency: Option<String>,
+        /// Tỷ giá VND cho 1 đơn vị ngoại tệ (bắt buộc khi giao dịch là USD/CNY...), ví dụ 25400 hoặc 25400,5.
+        #[arg(long)]
+        rate: Option<String>,
         #[arg(long)]
         date: Option<String>,
         #[arg(long)]
@@ -271,6 +274,9 @@ enum TxnCmd {
         to: String,
         #[arg(long, allow_hyphen_values = true)]
         amount: String,
+        /// Tỷ giá VND cho 1 đơn vị ngoại tệ (bắt buộc khi chuyển giữa tài khoản USD/CNY).
+        #[arg(long)]
+        rate: Option<String>,
         #[arg(long)]
         date: Option<String>,
         #[arg(long)]
@@ -506,6 +512,7 @@ fn run() -> Result<()> {
                     account,
                     amount,
                     currency,
+                    rate,
                     date,
                     note,
                     category,
@@ -519,9 +526,9 @@ fn run() -> Result<()> {
                 } => {
                     let account = find_account(&db, ledger.id, &account)?;
                     let currency_code = currency.unwrap_or_else(|| account.currency.clone());
-                    if currency_code != account.currency {
+                    if currency_code != account.currency && account.currency != "VND" {
                         bail!(
-                            "tài khoản {} dùng {}, không phải {}",
+                            "tài khoản {} dùng {} — chỉ tài khoản VND mới nhập được ngoại tệ khác (nhận {})",
                             account.name,
                             account.currency,
                             currency_code
@@ -534,8 +541,23 @@ fn run() -> Result<()> {
                     if amount_minor == 0 {
                         bail!("số tiền phải khác 0");
                     }
+                    let fx_fraction = if currency_obj.code() == Currency::VND {
+                        None
+                    } else {
+                        let raw_rate = rate.as_deref().ok_or_else(|| {
+                            anyhow!(
+                                "cần --rate: tỷ giá VND cho 1 {} (ví dụ 25400)",
+                                currency_obj.code()
+                            )
+                        })?;
+                        let (num, den) = parse_rate_fraction(raw_rate).ok_or_else(|| {
+                            anyhow!("tỷ giá không hợp lệ: {raw_rate} — ví dụ 25400 hoặc 25400,5")
+                        })?;
+                        Some((num, den))
+                    };
                     let date = date.unwrap_or_else(now_local_date_string);
                     let mut new = NewTransaction::new(account.id, amount_minor)
+                        .currency(currency_obj.code().to_string())
                         .occurred_date(date.clone())
                         .occurred_at(format!("{date}T00:00:00.000000Z"))
                         .status(if confirm {
@@ -543,6 +565,9 @@ fn run() -> Result<()> {
                         } else {
                             Status::Pending
                         });
+                    if let Some((num, den)) = fx_fraction {
+                        new = new.fx_rate(num, den);
+                    }
                     if let Some(note) = note {
                         new = new.note(note);
                     }
@@ -571,10 +596,16 @@ fn run() -> Result<()> {
                         new = new.reimbursable(true);
                     }
                     let txn = db.create_transaction(ledger.id, new)?;
+                    let converted = if txn.currency == Currency::VND {
+                        String::new()
+                    } else {
+                        format!(" (≈ {})", format_minor(txn.base_amount_minor, "VND"))
+                    };
                     println!(
-                        "Đã tạo giao dịch {} — {} ({}){}",
+                        "Đã tạo giao dịch {} — {}{} ({}){}",
                         txn.id,
                         format_minor(txn.amount_minor, &txn.currency),
+                        converted,
                         txn.status.as_str(),
                         txn.scope
                             .map(|scope| format!(" [{}]", scope.as_str()))
@@ -635,6 +666,7 @@ fn run() -> Result<()> {
                     from,
                     to,
                     amount,
+                    rate,
                     date,
                     note,
                     confirm,
@@ -658,6 +690,20 @@ fn run() -> Result<()> {
                     if amount_minor == 0 {
                         bail!("số tiền phải khác 0");
                     }
+                    let fx_fraction = if currency.code() == Currency::VND {
+                        None
+                    } else {
+                        let raw_rate = rate.as_deref().ok_or_else(|| {
+                            anyhow!(
+                                "cần --rate: tỷ giá VND cho 1 {} (ví dụ 25400)",
+                                currency.code()
+                            )
+                        })?;
+                        let (num, den) = parse_rate_fraction(raw_rate).ok_or_else(|| {
+                            anyhow!("tỷ giá không hợp lệ: {raw_rate} — ví dụ 25400 hoặc 25400,5")
+                        })?;
+                        Some((num, den))
+                    };
                     let date = date.unwrap_or_else(now_local_date_string);
                     let occurred_at = format!("{date}T00:00:00.000000Z");
                     let status = if confirm {
@@ -665,25 +711,25 @@ fn run() -> Result<()> {
                     } else {
                         Status::Pending
                     };
-                    let out = db.create_transaction(
-                        ledger.id,
-                        NewTransaction::new(from_account.id, -amount_minor)
-                            .occurred_date(date.clone())
-                            .occurred_at(occurred_at.clone())
-                            .status(status)
-                            .note(
-                                note.clone()
-                                    .unwrap_or_else(|| format!("Chuyển đến {}", to_account.name)),
-                            ),
-                    )?;
-                    let inn = db.create_transaction(
-                        ledger.id,
-                        NewTransaction::new(to_account.id, amount_minor)
-                            .occurred_date(date)
-                            .occurred_at(occurred_at)
-                            .status(status)
-                            .note(note.unwrap_or_else(|| format!("Nhận từ {}", from_account.name))),
-                    )?;
+                    let mut out_new = NewTransaction::new(from_account.id, -amount_minor)
+                        .occurred_date(date.clone())
+                        .occurred_at(occurred_at.clone())
+                        .status(status)
+                        .note(
+                            note.clone()
+                                .unwrap_or_else(|| format!("Chuyển đến {}", to_account.name)),
+                        );
+                    let mut in_new = NewTransaction::new(to_account.id, amount_minor)
+                        .occurred_date(date)
+                        .occurred_at(occurred_at)
+                        .status(status)
+                        .note(note.unwrap_or_else(|| format!("Nhận từ {}", from_account.name)));
+                    if let Some((num, den)) = fx_fraction {
+                        out_new = out_new.fx_rate(num, den);
+                        in_new = in_new.fx_rate(num, den);
+                    }
+                    let out = db.create_transaction(ledger.id, out_new)?;
+                    let inn = db.create_transaction(ledger.id, in_new)?;
                     let group = db.link_transfer(out.id, inn.id, confirm)?;
                     println!(
                         "Đã tạo chuyển khoản {}: {} → {} {} (nhóm {})",
@@ -882,11 +928,27 @@ fn run() -> Result<()> {
                         println!("(chưa có khoản chi doanh nghiệp đã duyệt)");
                     } else {
                         for row in &report.rows {
+                            let original = if row.currency == report.currency {
+                                String::new()
+                            } else {
+                                let rate = match (row.fx_rate_num, row.fx_rate_den) {
+                                    (Some(num), Some(den)) => {
+                                        format!(" @ 1 {} = {} VND", row.currency, format_rate(num, den))
+                                    }
+                                    _ => String::new(),
+                                };
+                                format!(
+                                    " [{} ({}){}]",
+                                    format_minor(row.amount_minor, &row.currency),
+                                    format_minor(row.vat_minor, &row.currency),
+                                    rate
+                                )
+                            };
                             println!(
-                                "{}  {:>14}  VAT {:>12}  {:<24} {:<22} {}",
+                                "{}  {:>14}  VAT {:>12}  {:<24} {:<22} {}{}",
                                 display_date(&row.occurred_date),
-                                format_minor(-row.amount_minor, &report.currency),
-                                format_minor(row.vat_minor, &report.currency),
+                                format_minor(-row.base_amount_minor, &report.currency),
+                                format_minor(row.vat_base_minor, &report.currency),
                                 row.category_name.as_deref().unwrap_or("(chưa phân loại)"),
                                 row.business_party.as_deref().unwrap_or(""),
                                 match (&row.invoice_number, row.reported_at.is_some()) {
@@ -894,7 +956,8 @@ fn run() -> Result<()> {
                                     (Some(invoice), false) => format!("HĐ {invoice}"),
                                     (None, true) => "đã gửi KT".to_string(),
                                     (None, false) => String::new(),
-                                }
+                                },
+                                original
                             );
                         }
                         println!(
@@ -1633,11 +1696,20 @@ fn print_transactions(db: &Db, txns: &[xu_domain::transaction::Transaction]) -> 
             (_, Some(_)) => " [nghi trùng]",
             _ => "",
         };
+        let original = if txn.currency == Currency::VND {
+            format_minor(txn.amount_minor, &txn.currency)
+        } else {
+            format!(
+                "{} (≈ {})",
+                format_minor(txn.amount_minor, &txn.currency),
+                format_minor(txn.base_amount_minor, "VND")
+            )
+        };
         println!(
-            "{}  {:<8} {:<16} {:<10} {:<9} {}{}",
+            "{}  {:<8} {:<22} {:<10} {:<9} {}{}",
             txn.id,
             txn.occurred_date,
-            format_minor(txn.amount_minor, &txn.currency),
+            original,
             accounts
                 .get(&txn.account_id)
                 .cloned()
@@ -1648,6 +1720,26 @@ fn print_transactions(db: &Db, txns: &[xu_domain::transaction::Transaction]) -> 
         );
     }
     Ok(())
+}
+
+fn format_rate(num: i64, den: i64) -> String {
+    if den == 0 {
+        return format!("{num}/{den}");
+    }
+    if num % den == 0 {
+        return (num / den).to_string();
+    }
+    let mut value = format!("{}.", num / den);
+    let mut rem = num % den;
+    for _ in 0..6 {
+        rem *= 10;
+        value.push_str(&(rem / den).to_string());
+        rem %= den;
+        if rem == 0 {
+            break;
+        }
+    }
+    value
 }
 
 fn format_minor(minor: i64, currency: &str) -> String {

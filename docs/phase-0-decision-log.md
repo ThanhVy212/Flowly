@@ -288,6 +288,25 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   khoản chờ −50.000 ₫; Thẻ Visa +55.000 ₫ cảnh báo thiếu −55.000 ₫ giữa 02/12 và
   04/12.
 
+## D24. Đa tiền tệ: số gốc + quy đổi VND + snapshot tỷ giá
+
+- Quyết định: `transactions.amount_minor` + `currency` giữ **số gốc** trên hóa
+  đơn/thẻ; `base_amount_minor` là giá trị VND đã ký dùng cho mọi tổng/báo cáo/số
+  dư tài khoản VND. `fx_rate_num / fx_rate_den` lưu tỷ giá tại ngày giao dịch
+  (1 ngoại tệ = num/den VND), không đổi khi sửa tỷ giá sau này.
+- VND: `base_amount_minor = amount_minor`, tỷ giá NULL. Ngoại tệ: bắt buộc tỷ giá
+  dương; không bao giờ ngầm coi 1 USD/CNY = 1 VND.
+- Tài khoản ngoại tệ giữ số dư/sao kê theo nguyên tệ; chỉ tài khoản VND mới nhập
+  được giao dịch ngoại tệ khác (thẻ Visa VND thanh toán USD/CNY). Báo cáo và CSV
+  kế toán tổng hợp VND; CSV thêm cột loại tiền gốc, tiền gốc, tỷ giá.
+- UI hiển thị đồng thời `ngoại tệ: ... · quy đổi: ...`; form nhập có chọn tiền tệ,
+  ô tỷ giá, xem trước quy đổi và gợi ý tỷ giá gần nhất trong ngày từ `fx_rates`
+  (nguồn `manual`). Không lấy tỷ giá từ internet.
+- Giới hạn: parser tin nhắn/thông báo từ chối dấu hiệu ngoại tệ; nhập sao kê tự
+  động cho tài khoản ngoại tệ chưa có tỷ giá từng dòng. OCR nhận diện VND/USD/CNY.
+- Còn mở: có cần nhập tỷ giá theo ngày một lần cho cả loạt giao dịch/import không,
+  và có thêm nguồn tỷ giá tham khảo (vẫn lưu snapshot) hay chỉ nhập tay.
+
 ## Quyết định còn mở
 
 

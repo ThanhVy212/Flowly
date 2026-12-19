@@ -16,6 +16,9 @@ pub struct NewTransaction {
     pub account_id: Uuid,
     pub amount_minor: i64,
     pub currency: Option<String>,
+    /// FX snapshot for non-VND rows: 1 foreign unit = num/den VND.
+    pub fx_rate_num: Option<i64>,
+    pub fx_rate_den: Option<i64>,
     pub occurred_at: Option<String>,
     pub occurred_date: Option<String>,
     pub category_id: Option<Uuid>,
@@ -42,6 +45,8 @@ impl NewTransaction {
             account_id,
             amount_minor,
             currency: None,
+            fx_rate_num: None,
+            fx_rate_den: None,
             occurred_at: None,
             occurred_date: None,
             category_id: None,
@@ -65,6 +70,17 @@ impl NewTransaction {
 
     pub fn amount(mut self, amount_minor: i64) -> Self {
         self.amount_minor = amount_minor;
+        self
+    }
+
+    pub fn currency(mut self, code: impl Into<String>) -> Self {
+        self.currency = Some(code.into());
+        self
+    }
+
+    pub fn fx_rate(mut self, num: i64, den: i64) -> Self {
+        self.fx_rate_num = Some(num);
+        self.fx_rate_den = Some(den);
         self
     }
 
@@ -176,9 +192,56 @@ const TXN_COLS: &str = "id, ledger_id, account_id, amount_minor, currency, scope
      occurred_date, category_id, merchant_id, note, status, source, sources_json, channel,
      external_ref, balance_after_minor, transfer_group_id, suspected_duplicate_of,
      merged_into_id, raw_event_id, import_batch_id, payment_instrument_id, goal_id,
-     created_at, updated_at, device_id, deleted_at";
+     created_at, updated_at, device_id, deleted_at,
+     base_amount_minor, fx_rate_num, fx_rate_den";
+
+fn reduce_rate(num: i64, den: i64) -> (i64, i64) {
+    let (mut a, mut b) = (num.abs(), den.abs());
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    let g = a.max(1);
+    (num / g, den / g)
+}
 
 impl Db {
+    /// Latest manual/imported FX rate for 1 `base` = num/den `quote` on or
+    /// before `as_of` (inclusive). Used to prefill the Add/Import forms.
+    pub fn latest_fx_rate(
+        &self,
+        base: &str,
+        quote: &str,
+        as_of: Option<&str>,
+    ) -> Result<Option<(i64, i64)>> {
+        let base = base.trim().to_ascii_uppercase();
+        let quote = quote.trim().to_ascii_uppercase();
+        let row = match as_of {
+            Some(date) => self
+                .conn()
+                .query_row(
+                    "SELECT rate_num, rate_den FROM fx_rates
+                     WHERE base = ?1 AND quote = ?2 AND date <= ?3
+                     ORDER BY date DESC, fetched_at DESC LIMIT 1",
+                    rusqlite::params![base, quote, date],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()?,
+            None => self
+                .conn()
+                .query_row(
+                    "SELECT rate_num, rate_den FROM fx_rates
+                     WHERE base = ?1 AND quote = ?2
+                     ORDER BY date DESC, fetched_at DESC LIMIT 1",
+                    rusqlite::params![base, quote],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()?,
+        };
+        Ok(row)
+    }
+
     pub fn create_transaction(&self, ledger_id: Uuid, new: NewTransaction) -> Result<Transaction> {
         let account = self
             .get_account(new.account_id)?
@@ -189,6 +252,31 @@ impl Db {
             ));
         }
         let currency = Currency::new(new.currency.as_deref().unwrap_or(&account.currency))?;
+        // A VND account may receive foreign-original card/invoice charges
+        // (converted to VND via `base_amount_minor`). Other accounts keep
+        // their own currency so balances never add different units.
+        if currency.code() != account.currency && account.currency != Currency::VND {
+            return Err(StorageError::Other(format!(
+                "tài khoản {} dùng {}, không nhận giao dịch {}",
+                account.name, account.currency, currency.code()
+            )));
+        }
+        let (base_amount_minor, fx_rate_num, fx_rate_den) = if currency.code() == Currency::VND {
+            (new.amount_minor, None, None)
+        } else {
+            let (num, den) = match (new.fx_rate_num, new.fx_rate_den) {
+                (Some(num), Some(den)) if num > 0 && den > 0 => reduce_rate(num, den),
+                _ => {
+                    return Err(StorageError::Other(format!(
+                        "giao dịch {} cần tỷ giá VND (1 {} = ? VND)",
+                        currency.code(),
+                        currency.code()
+                    )));
+                }
+            };
+            let base = xu_domain::money::convert_to_vnd(new.amount_minor, &currency, num, den)?;
+            (base, Some(num), Some(den))
+        };
         if let Some(vat) = new.vat_minor {
             if vat < 0 || vat > new.amount_minor.abs() {
                 return Err(StorageError::Other(
@@ -221,6 +309,9 @@ impl Db {
             account_id: new.account_id,
             amount_minor: new.amount_minor,
             currency: currency.code().to_string(),
+            base_amount_minor,
+            fx_rate_num,
+            fx_rate_den,
             scope: new.scope,
             business_party: new.business_party,
             invoice_number: new.invoice_number,
@@ -260,10 +351,11 @@ impl Db {
                 category_id, merchant_id, note, status, source, sources_json, channel,
                 external_ref, balance_after_minor, transfer_group_id, suspected_duplicate_of,
                 merged_into_id, raw_event_id, import_batch_id, import_fingerprint,
-                payment_instrument_id, goal_id, created_at, updated_at, device_id, deleted_at)
+                payment_instrument_id, goal_id, created_at, updated_at, device_id, deleted_at,
+                base_amount_minor, fx_rate_num, fx_rate_den)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                      ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
-                     ?28, ?29, ?30, ?31, ?32, ?33, ?34)",
+                     ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37)",
             rusqlite::params![
                 txn.id.to_string(),
                 txn.ledger_id.to_string(),
@@ -299,10 +391,32 @@ impl Db {
                 txn.updated_at,
                 txn.device_id,
                 txn.deleted_at,
+                txn.base_amount_minor,
+                txn.fx_rate_num,
+                txn.fx_rate_den,
             ],
         );
         if let Err(err) = insert {
             return Err(map_insert_error(err));
+        }
+        if let (Some(num), Some(den)) = (txn.fx_rate_num, txn.fx_rate_den) {
+            // Remember the manual rate per day so the next form can prefill it.
+            tx.execute(
+                "INSERT INTO fx_rates
+                   (date, base, quote, rate_num, rate_den, source, fetched_at)
+                 VALUES (?1, ?2, 'VND', ?3, ?4, 'manual', ?5)
+                 ON CONFLICT(date, base, quote, source) DO UPDATE SET
+                   rate_num = excluded.rate_num,
+                   rate_den = excluded.rate_den,
+                   fetched_at = excluded.fetched_at",
+                rusqlite::params![
+                    txn.occurred_date,
+                    txn.currency,
+                    num,
+                    den,
+                    txn.created_at
+                ],
+            )?;
         }
         self.append_op(
             &tx,
@@ -826,6 +940,11 @@ fn map_transaction(row: &Row<'_>) -> rusqlite::Result<Transaction> {
         account_id: crate::repo::get_uuid(row, "account_id")?,
         amount_minor: row.get("amount_minor")?,
         currency: row.get("currency")?,
+        base_amount_minor: row
+            .get::<_, Option<i64>>("base_amount_minor")?
+            .unwrap_or_else(|| row.get::<_, i64>("amount_minor").unwrap_or(0)),
+        fx_rate_num: row.get("fx_rate_num")?,
+        fx_rate_den: row.get("fx_rate_den")?,
         scope: match scope {
             Some(raw) => Some(crate::repo::parse_enum(&raw, "transaction.scope")?),
             None => None,
