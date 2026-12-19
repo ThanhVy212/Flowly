@@ -23,6 +23,7 @@
 
   async function load() {
     loading = true;
+    error = null;
     try {
       [pending, categories] = await Promise.all([listPending(500), listCategories()]);
       selected = selected.filter((id) => pending.some((txn) => txn.id === id));
@@ -61,6 +62,8 @@
       return;
     }
     busy = true;
+    error = null;
+    notice = null;
     try {
       await deleteTransaction(id);
       notice = 'Đã xoá mềm giao dịch (vẫn còn trong backup).';
@@ -80,6 +83,8 @@
     }
     if (!categoryId) return;
     busy = true;
+    error = null;
+    notice = null;
     try {
       await setTransactionCategory(id, categoryId);
       notice = 'Đã gán danh mục.';
@@ -97,6 +102,8 @@
       return;
     }
     busy = true;
+    error = null;
+    notice = null;
     try {
       await setTransactionScope(id, scope);
       notice =
@@ -185,8 +192,12 @@
             <td>
               <select
                 value={txn.scope ?? ''}
-                onchange={(event) =>
-                  assignScope(txn.id, event.currentTarget.value as '' | 'personal' | 'business')}
+                onchange={(event) => {
+                  const target = event.currentTarget as HTMLSelectElement;
+                  const nextScope = target.value as '' | 'personal' | 'business';
+                  target.value = txn.scope ?? '';
+                  void assignScope(txn.id, nextScope);
+                }}
                 disabled={busy}
               >
                 <option value="">Chưa loại</option>
@@ -196,11 +207,17 @@
             </td>
             <td>
               <select
-                onchange={(event) => assignCategory(txn.id, event.currentTarget.value)}
+                value=""
+                onchange={(event) => {
+                  const target = event.currentTarget as HTMLSelectElement;
+                  const selectedCategory = target.value;
+                  target.value = '';
+                  if (selectedCategory) void assignCategory(txn.id, selectedCategory);
+                }}
                 disabled={busy}
               >
                 <option value="">{txn.category ?? 'Gán…'}</option>
-                {#each categories as category (category.id)}
+                {#each categories.filter((category) => category.name !== txn.category) as category (category.id)}
                   <option value={category.id}>{category.name}</option>
                 {/each}
               </select>

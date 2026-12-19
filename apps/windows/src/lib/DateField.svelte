@@ -4,8 +4,9 @@
   // keyboard support) but draw a dd/mm/yyyy value on top of it.
   let {
     id = undefined,
-    value = $bindable('')
-  }: { id?: string; value?: string } = $props();
+    value = $bindable(''),
+    onchange = undefined
+  }: { id?: string; value?: string; onchange?: (event: Event) => void } = $props();
 
   const display = $derived(
     value && value.length >= 10
@@ -16,7 +17,7 @@
 
 <div class="date-field">
   <span class="date-display" aria-hidden="true">{display || 'dd/mm/yyyy'}</span>
-  <input {id} class="date-native" type="date" bind:value aria-label="Ngày" />
+  <input {id} class="date-native" type="date" bind:value {onchange} aria-label="Ngày" />
   <svg
     class="date-icon"
     viewBox="0 0 24 24"

@@ -266,11 +266,38 @@
     }
   }
 
+  function resetPreview() {
+    preview = null;
+    report = null;
+  }
+
+  function onAccountChange() {
+    resetPreview();
+    error = null;
+    notice = null;
+  }
+
+  function onCsvInput() {
+    clearHead();
+    resetPreview();
+    error = null;
+    notice = null;
+  }
+
+  function onProfileInput() {
+    resetPreview();
+    error = null;
+    notice = null;
+  }
+
   async function load() {
     loading = true;
+    error = null;
     try {
       accounts = await listAccounts();
-      if (!accountId && accounts.length > 0) accountId = accounts[0].id;
+      if (!accountId || !accounts.some((account) => account.id === accountId)) {
+        accountId = accounts[0]?.id ?? '';
+      }
       if (!profilePath && typeof localStorage !== 'undefined') {
         profilePath = localStorage.getItem('xu-last-profile') ?? '';
       }
@@ -282,14 +309,15 @@
   }
 
   async function chooseCsv() {
+    error = null;
+    notice = null;
     try {
       const file = await pickFile([
         { name: 'Sao kê CSV / Excel', extensions: ['csv', 'txt', 'xlsx', 'xls', 'xlsb', 'ods'] }
       ]);
       if (file) {
         csvPath = file;
-        preview = null;
-        report = null;
+        resetPreview();
         clearHead();
       }
     } catch (err) {
@@ -298,9 +326,14 @@
   }
 
   async function chooseProfile() {
+    error = null;
+    notice = null;
     try {
       const file = await pickFile([{ name: 'Profile TOML', extensions: ['toml'] }]);
-      if (file) profilePath = file;
+      if (file) {
+        profilePath = file;
+        resetPreview();
+      }
     } catch (err) {
       error = message(err);
     }
@@ -334,10 +367,12 @@
   async function doPreview() {
     if (!validate()) return;
     busy = true;
+    preview = null;
     report = null;
     try {
       preview = await importPreview({ file: csvPath, accountId, profilePath });
     } catch (err) {
+      preview = null;
       error = message(err);
     } finally {
       busy = false;
@@ -347,6 +382,7 @@
   async function doImport() {
     if (!validate()) return;
     busy = true;
+    report = null;
     try {
       report = await importStatement({
         file: csvPath,
@@ -367,6 +403,8 @@
   }
 
   async function chooseBackupPath() {
+    error = null;
+    notice = null;
     try {
       const name = `xu-backup-${todayIso()}.xubk`;
       const file = await pickSavePath(name, [{ name: 'Xu backup', extensions: ['xubk'] }]);
@@ -396,6 +434,7 @@
       const info = await createBackup({ file: backupPath, password: backupPassword });
       notice = `Đã tạo backup: ${info.transactionCount} giao dịch, tạo lúc ${info.createdAt}.`;
       backupPassword = '';
+      await app.refreshStatus();
     } catch (err) {
       error = message(err);
     } finally {
@@ -423,7 +462,7 @@
     <div class="form-grid">
       <div class="field">
         <label for="imp-account">Tài khoản nhận</label>
-        <select id="imp-account" bind:value={accountId}>
+        <select id="imp-account" bind:value={accountId} onchange={onAccountChange}>
           {#each accounts as account (account.id)}
             <option value={account.id}>{account.name} ({account.currency})</option>
           {/each}
@@ -436,11 +475,7 @@
             id="imp-csv"
             bind:value={csvPath}
             placeholder="chọn file .csv / .xlsx"
-            oninput={() => {
-              clearHead();
-              preview = null;
-              report = null;
-            }}
+            oninput={onCsvInput}
           />
           <button class="btn secondary small" onclick={chooseCsv} type="button">Chọn…</button>
         </div>
@@ -452,6 +487,7 @@
             id="imp-profile"
             bind:value={profilePath}
             placeholder="packs\\vn\\statements\\acb-csv.toml"
+            oninput={onProfileInput}
           />
           <button class="btn secondary small" onclick={chooseProfile} type="button">Chọn…</button>
         </div>

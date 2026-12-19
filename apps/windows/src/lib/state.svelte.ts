@@ -12,16 +12,21 @@ class AppState {
   loading = $state(true);
   /** True when the UI runs in a normal browser, without the Tauri backend. */
   preview = !isTauri;
+  statusRequest = 0;
 
   async refreshStatus(): Promise<void> {
+    const request = ++this.statusRequest;
     this.loading = true;
     try {
-      this.status = await getStatus();
+      const status = await getStatus();
+      if (request !== this.statusRequest) return;
+      this.status = status;
       this.error = null;
     } catch (error) {
+      if (request !== this.statusRequest) return;
       this.error = message(error);
     } finally {
-      this.loading = false;
+      if (request === this.statusRequest) this.loading = false;
     }
   }
 

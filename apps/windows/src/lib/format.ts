@@ -92,67 +92,81 @@ export function accountTypeLabel(type: string): string {
   }
 }
 
-const CURRENCY_CODES = /\b(vnd|vnđ|usd|us\$|eur|jpy|gbp|cny|rmb)\b/gi;
+function onlyDigits(text: string): string {
+  return text.replace(/[^0-9]/g, '');
+}
+
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 /// Parse an amount typed in the Add form into signed minor units (same rules as
-/// the Rust `parse_amount_minor`, simplified for form input). Used for preview
-/// and the client-side duplicate hint; the backend still does the authoritative parse.
+/// the Rust `parse_amount_minor`). Used for preview and validation before the
+/// IPC call; the backend still does the authoritative parse. Returns `null`
+/// when malformed or outside JavaScript's exact safe-integer range.
 export function parseAmountMinor(raw: string, currency: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Reject prose: only currency codes/symbols may sit next to the number.
+  const upper = trimmed
+    .toUpperCase()
+    .replace(/VND|VNĐ|USD|US\$|CNY|RMB|CN¥|人民币|元|EUR|JPY|GBP|Đ|₫|¥|￥/g, ' ');
+  if (/\p{L}/u.test(upper)) return null;
+
+  const negative =
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('−') ||
+    trimmed.endsWith('-') ||
+    (trimmed.startsWith('(') && trimmed.endsWith(')'));
+  const cleaned = [...upper]
+    .filter((ch) => (ch >= '0' && ch <= '9') || ch === '.' || ch === ',')
+    .join('');
+  if (!cleaned) return null;
+
   const exponent = currencyExponent(currency);
-  let text = raw.trim();
-  if (!text) return null;
-  let sign = 1;
-  if (text.startsWith('(') && text.endsWith(')')) {
-    sign = -1;
-    text = text.slice(1, -1).trim();
-  }
-  if (text.startsWith('-') || text.endsWith('-')) {
-    sign = -1;
-    text = text.replace(/^-/, '').replace(/-$/, '').trim();
-  } else if (text.startsWith('+')) {
-    text = text.slice(1).trim();
-  }
-  text = text
-    .replace(CURRENCY_CODES, '')
-    .replace(/[₫đ¥￥元$€£]/g, '')
-    .trim();
-  if (/[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]/.test(text)) return null;
-  if (!/^[\d.,\s]+$/.test(text)) return null;
-  const cleaned = text.replace(/\s+/g, '');
-  const digits = cleaned.replace(/[.,]/g, '');
-  if (!digits) return null;
-  if (exponent === 0) {
-    return sign * Number(digits);
-  }
-  const lastDot = cleaned.lastIndexOf('.');
-  const lastComma = cleaned.lastIndexOf(',');
-  const lastSep = Math.max(lastDot, lastComma);
   let intPart = cleaned;
   let fracPart = '';
-  if (lastSep >= 0) {
-    const onlyOneKind = lastDot < 0 || lastComma < 0;
-    const digitsAfter = cleaned.slice(lastSep + 1).replace(/\D/g, '').length;
-    const isDecimal = !onlyOneKind || (digitsAfter !== 0 && digitsAfter !== 3);
-    if (isDecimal) {
-      intPart = cleaned.slice(0, lastSep);
-      fracPart = cleaned.slice(lastSep + 1);
+  if (exponent > 0) {
+    const lastDot = cleaned.lastIndexOf('.');
+    const lastComma = cleaned.lastIndexOf(',');
+    let decimalPos: number | null = null;
+    if (lastDot >= 0 && lastComma >= 0) {
+      decimalPos = Math.max(lastDot, lastComma);
+    } else if (lastDot >= 0 || lastComma >= 0) {
+      const pos = Math.max(lastDot, lastComma);
+      const digitsAfter = onlyDigits(cleaned.slice(pos + 1)).length;
+      // Exactly three digits after the only separator looks like a thousands
+      // group (`1.234` / `45,000`), otherwise it is a decimal part.
+      if (digitsAfter !== 0 && digitsAfter !== 3) decimalPos = pos;
+    }
+    if (decimalPos !== null) {
+      intPart = cleaned.slice(0, decimalPos);
+      fracPart = cleaned.slice(decimalPos + 1);
     }
   }
-  const intDigits = intPart.replace(/[.,]/g, '');
-  if (!/^\d+$/.test(intDigits) || !/^\d*$/.test(fracPart)) return null;
-  const frac = fracPart.padEnd(exponent, '0').slice(0, exponent);
-  return sign * (Number(intDigits) * 10 ** exponent + Number(frac || '0'));
+
+  const intDigits = onlyDigits(intPart);
+  if (!intDigits) return null;
+  const frac = onlyDigits(fracPart).slice(0, exponent).padEnd(exponent, '0');
+  const minorAbs =
+    BigInt(intDigits) * 10n ** BigInt(exponent) + (exponent > 0 ? BigInt(frac || '0') : 0n);
+  const signed = negative ? -minorAbs : minorAbs;
+  if (signed > MAX_SAFE_BIGINT || signed < -MAX_SAFE_BIGINT) return null;
+  return Number(signed);
 }
 
 /// Parse an FX rate (VND per 1 foreign unit) into a reduced fraction, mirroring
 /// Rust `parse_rate_fraction`. Accepts `25400`, `25.400`, `25.400,5`, `3,512.5`.
 export function parseFxRate(raw: string): FxRate | null {
-  let upper = raw.trim().toUpperCase();
-  upper = upper.replace(/VND/g, ' ').replace(/[Đ₫]/g, ' ');
-  if (!upper) return null;
-  if (/[A-Z]/.test(upper)) return null;
-  const cleaned = upper.replace(/[^\d.,]/g, '');
+  const upper = raw
+    .trim()
+    .toUpperCase()
+    .replace(/VND|Đ|₫/g, ' ');
+  if (!upper.trim() || /\p{L}/u.test(upper)) return null;
+  const cleaned = [...upper]
+    .filter((ch) => (ch >= '0' && ch <= '9') || ch === '.' || ch === ',')
+    .join('');
   if (!cleaned) return null;
+
   const lastSep = Math.max(cleaned.lastIndexOf('.'), cleaned.lastIndexOf(','));
   const sepCount = (cleaned.match(/[.,]/g) ?? []).length;
   const hasDot = cleaned.includes('.');
@@ -161,7 +175,7 @@ export function parseFxRate(raw: string): FxRate | null {
   let intPart = cleaned;
   let fracPart = '';
   if (lastSep >= 0) {
-    const digitsAfter = cleaned.slice(lastSep + 1).replace(/\D/g, '').length;
+    const digitsAfter = onlyDigits(cleaned.slice(lastSep + 1)).length;
     if (digitsAfter === 0) return null;
     const decimal = distinct
       ? true
@@ -173,14 +187,14 @@ export function parseFxRate(raw: string): FxRate | null {
       fracPart = cleaned.slice(lastSep + 1);
     }
   }
-  const intDigits = intPart.replace(/\D/g, '');
-  const fracDigits = fracPart.replace(/\D/g, '');
+
+  const intDigits = onlyDigits(intPart);
+  const fracDigits = onlyDigits(fracPart);
   if (!intDigits && !fracDigits) return null;
-  const intVal = intDigits ? Number(intDigits) : 0;
+  const intVal = intDigits ? BigInt(intDigits) : 0n;
+  const fracVal = fracDigits ? BigInt(fracDigits) : 0n;
   const denBase = 10n ** BigInt(fracDigits.length);
-  const fracVal = fracDigits ? Number(fracDigits) : 0;
-  if (!Number.isFinite(intVal) || !Number.isSafeInteger(intVal)) return null;
-  let num = BigInt(intVal) * denBase + BigInt(fracVal);
+  let num = intVal * denBase + fracVal;
   if (num <= 0n) return null;
   let den = denBase;
   let a = num;
@@ -193,23 +207,30 @@ export function parseFxRate(raw: string): FxRate | null {
   const g = a > 0n ? a : 1n;
   num /= g;
   den /= g;
-  if (num > BigInt(Number.MAX_SAFE_INTEGER) || den > BigInt(Number.MAX_SAFE_INTEGER)) {
-    return null;
-  }
+  if (num > MAX_SAFE_BIGINT || den > MAX_SAFE_BIGINT) return null;
   return { num: Number(num), den: Number(den) };
 }
 
 /// Rate fraction -> editable input text (e.g. 50801/2 -> `25400.5`).
 export function fxRateToInput(rate: FxRate): string {
-  if (rate.den <= 0) return '';
-  const whole = Math.trunc(rate.num / rate.den);
-  let rem = rate.num % rate.den;
-  if (rem === 0) return String(whole);
+  if (
+    !Number.isSafeInteger(rate.num) ||
+    !Number.isSafeInteger(rate.den) ||
+    rate.den <= 0 ||
+    rate.num < 0
+  ) {
+    return '';
+  }
+  const den = BigInt(rate.den);
+  let num = BigInt(rate.num);
+  const whole = num / den;
+  let rem = num % den;
+  if (rem === 0n) return whole.toString();
   let frac = '';
-  for (let i = 0; i < 6 && rem !== 0; i++) {
-    rem *= 10;
-    frac += Math.floor(rem / rate.den);
-    rem %= rate.den;
+  for (let i = 0; i < 6 && rem !== 0n; i++) {
+    rem *= 10n;
+    frac += (rem / den).toString();
+    rem %= den;
   }
   return `${whole}.${frac}`;
 }
@@ -217,10 +238,18 @@ export function fxRateToInput(rate: FxRate): string {
 /// Convert signed minor units to VND using the same integer rounding as Rust
 /// `convert_to_vnd` (half away from zero). VND passes through unchanged.
 export function convertToVnd(minor: number, currency: string, rate: FxRate): number | null {
+  if (!Number.isSafeInteger(minor)) return null;
   if (currency === 'VND') return minor;
-  if (rate.num <= 0 || rate.den <= 0) return null;
+  if (
+    !Number.isSafeInteger(rate.num) ||
+    !Number.isSafeInteger(rate.den) ||
+    rate.num <= 0 ||
+    rate.den <= 0
+  ) {
+    return null;
+  }
   const exponent = currencyExponent(currency);
-  const raw = BigInt(Math.round(minor)) * BigInt(rate.num);
+  const raw = BigInt(minor) * BigInt(rate.num);
   const denominator = BigInt(rate.den) * 10n ** BigInt(exponent);
   const negative = raw < 0n;
   const abs = negative ? -raw : raw;
@@ -228,8 +257,8 @@ export function convertToVnd(minor: number, currency: string, rate: FxRate): num
   const remainder = abs % denominator;
   if (remainder * 2n >= denominator) rounded += 1n;
   const signed = negative ? -rounded : rounded;
-  const result = Number(signed);
-  return Number.isSafeInteger(result) ? result : null;
+  if (signed > MAX_SAFE_BIGINT || signed < -MAX_SAFE_BIGINT) return null;
+  return Number(signed);
 }
 
 export function statusLabel(status: string): string {

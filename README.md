@@ -99,6 +99,7 @@ theo theme hệ điều hành, không theo theme app.
 cd apps\windows
 npm install
 npm run check     # svelte-check: 0 lỗi / 0 cảnh báo
+npm run test:format  # test parser tiền/tỷ giá khớp Rust
 npm run build     # SvelteKit -> apps\windows\build (Tauri nhúng thư mục này)
 
 # Cách 1 — dev: cần Vite ở cổng 1420

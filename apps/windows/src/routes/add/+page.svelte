@@ -24,7 +24,7 @@
     parseFxRate,
     todayIso
   } from '$lib/format';
-  import { message } from '$lib/state.svelte';
+  import { app, message } from '$lib/state.svelte';
   import type { AccountDto, CategoryDto, NotificationBatchItemDto, TxnDto } from '$lib/types';
 
   type ScopeValue = '' | 'personal' | 'business';
@@ -111,9 +111,21 @@
     return `${sign}${whole}.${frac}`;
   }
 
+  function clearDuplicateHint() {
+    duplicateHint = null;
+    duplicateSignature = '';
+  }
+
+  function clearOcrState() {
+    ocrWarnings = [];
+    ocrText = null;
+    ocrLanguage = null;
+  }
+
   async function setCurrency(next: string) {
     if (!allowedCurrencies(selectedAccount).includes(next)) return;
     txnCurrency = next;
+    clearDuplicateHint();
     ratePrefillNote = null;
     if (next === 'VND') {
       fxRate = '';
@@ -134,6 +146,7 @@
   function onAccountChange(event: Event) {
     const nextId = (event.currentTarget as HTMLSelectElement).value;
     accountId = nextId;
+    clearOcrState();
     const account = accounts.find((item) => item.id === nextId);
     const code = account?.currency ?? 'VND';
     void setCurrency(code === 'VND' ? 'VND' : code);
@@ -167,6 +180,7 @@
 
   async function load() {
     loading = true;
+    error = null;
     try {
       [accounts, categories] = await Promise.all([listAccounts(), listCategories()]);
       if (!accountId && accounts.length > 0) {
@@ -202,6 +216,14 @@
       error = 'Nhập số tiền (ví dụ -45.000 hoặc 1.500.000).';
       return;
     }
+    if (amountPreviewMinor === null) {
+      error = `Không đọc được số tiền: ${amount}`;
+      return;
+    }
+    if (amountPreviewMinor === 0) {
+      error = 'Số tiền phải khác 0.';
+      return;
+    }
     if (txnCurrency !== 'VND') {
       if (!fxRate.trim()) {
         error = `Nhập tỷ giá VND cho 1 ${txnCurrency} (ví dụ 25400).`;
@@ -211,6 +233,10 @@
         error = 'Tỷ giá không hợp lệ — ví dụ 25400 hoặc 25400,5.';
         return;
       }
+    }
+    if (scope === 'business' && vat.trim() && parseAmountMinor(vat, txnCurrency) === null) {
+      error = `Không đọc được VAT (${txnCurrency}): ${vat}`;
+      return;
     }
     saving = true;
     try {
@@ -291,6 +317,7 @@
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('xu-last-account', accountId);
       }
+      await app.refreshStatus();
       lastSaved = {
         id: txn.id,
         label: `${formatDual(txn.amountMinor, txn.currency, txn.baseAmountMinor)} ngày ${formatDate(txn.occurredDate)}`,
@@ -325,6 +352,7 @@
     try {
       const saved = lastSaved;
       await deleteTransaction(saved.id);
+      await app.refreshStatus();
       const s = saved.snapshot;
       accountId = s.accountId;
       txnCurrency = s.txnCurrency;
@@ -341,8 +369,9 @@
       reimbursable = s.reimbursable;
       status = s.status;
       lastSaved = null;
-      duplicateHint = null;
-      duplicateSignature = '';
+      clearDuplicateHint();
+      clearOcrState();
+      categorySuggestion = null;
       notice = `Đã hoàn tác giao dịch ${saved.label} — form đã điền lại để sửa.`;
     } catch (err) {
       error = message(err);
@@ -433,6 +462,7 @@
       ]);
       if (!file) return;
       ocrBusy = true;
+      clearOcrState();
       const fields = await readReceipt(file);
       if (fields.seller) {
         note = fields.seller;
@@ -442,25 +472,34 @@
       const detected = fields.currency || 'VND';
       const account = accounts.find((item) => item.id === accountId);
       const allowed = allowedCurrencies(account);
-      ocrWarnings = [...fields.warnings];
+      const warnings = [...fields.warnings];
+      let unsupported = false;
       if (!allowed.includes(detected)) {
-        ocrWarnings.push(
+        unsupported = true;
+        warnings.push(
           `Hóa đơn ghi ${detected} nhưng tài khoản ${account?.name ?? ''} dùng ${account?.currency ?? 'VND'} — không tự điền số tiền; hãy nhập tay hoặc chọn tài khoản VND.`
         );
       } else {
         await setCurrency(detected);
         if (fields.totalMinor !== null) amount = minorToInput(-fields.totalMinor, detected);
         if (fields.vatMinor !== null) vat = minorToInput(fields.vatMinor, detected);
+        if (detected !== 'VND' && !fxRate.trim()) {
+          warnings.push(`Chưa có tỷ giá gần nhất cho 1 ${detected}; nhập tỷ giá VND trước khi lưu.`);
+        }
       }
       if (fields.invoiceNumber) invoiceNumber = fields.invoiceNumber;
+      ocrWarnings = warnings;
       ocrText = fields.rawText;
       ocrLanguage = fields.engineLanguage;
       if (fields.totalMinor === null) {
         error = 'Không đọc được tổng tiền — nhập tay rồi đối chiếu văn bản OCR bên dưới.';
+      } else if (unsupported) {
+        notice = `Đã đọc ảnh nhưng hóa đơn ghi ${detected} không khớp tài khoản — chưa tự điền số tiền. Kiểm tra cảnh báo bên dưới.`;
       } else {
         notice = 'Đã đọc ảnh — kiểm tra lại số tiền, ngày và nội dung trước khi lưu.';
       }
     } catch (err) {
+      clearOcrState();
       error = message(err);
     } finally {
       ocrBusy = false;
@@ -619,6 +658,7 @@
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('xu-last-account', accountId);
       }
+      if (inserted > 0) await app.refreshStatus();
       if (failed.size === 0) {
         batchNotice = null;
         batchItems = [];
@@ -809,7 +849,10 @@
           <select
             id="txn-currency"
             value={txnCurrency}
-            onchange={(event) => setCurrency((event.currentTarget as HTMLSelectElement).value)}
+            onchange={(event) => {
+              clearOcrState();
+              void setCurrency((event.currentTarget as HTMLSelectElement).value);
+            }}
             disabled={currencyChoices.length <= 1}
           >
             {#each currencyChoices as code (code)}
@@ -829,6 +872,10 @@
             placeholder={needsFxRate ? '-12.50' : '-45.000'}
             autocomplete="off"
             aria-label="Số tiền"
+            oninput={() => {
+              clearDuplicateHint();
+              clearOcrState();
+            }}
           />
         </div>
         {#if needsFxRate}
@@ -841,6 +888,10 @@
               placeholder="25400"
               autocomplete="off"
               aria-label={`Tỷ giá VND cho 1 ${txnCurrency}`}
+              oninput={() => {
+                ratePrefillNote = null;
+                clearOcrState();
+              }}
             />
             {#if ratePrefillNote}
               <div class="hint-line">{ratePrefillNote}</div>
@@ -858,7 +909,15 @@
         {/if}
         <div class="field">
           <label for="date">Ngày</label>
-          <DateField id="date" bind:value={date} />
+          <DateField
+            id="date"
+            bind:value={date}
+            onchange={() => {
+              clearDuplicateHint();
+              clearOcrState();
+              ratePrefillNote = null;
+            }}
+          />
         </div>
         <div class="field">
           <label for="category">Danh mục (tuỳ chọn)</label>
@@ -914,6 +973,7 @@
               inputmode="decimal"
               placeholder={needsFxRate ? '1.00' : '181.818'}
               aria-label="VAT"
+              oninput={clearOcrState}
             />
           </div>
           <div class="field checkbox">
@@ -926,7 +986,11 @@
           <input
             id="note"
             bind:value={note}
-            oninput={() => (categorySuggestion = null)}
+            oninput={() => {
+              categorySuggestion = null;
+              clearDuplicateHint();
+              clearOcrState();
+            }}
             onblur={suggestCategory}
             placeholder="GRAB* RIDE"
             autocomplete="off"

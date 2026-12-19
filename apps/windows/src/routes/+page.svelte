@@ -41,10 +41,16 @@
   let cpBalance = $state('');
   let savingCheckpoint = $state(false);
   const driftRows = $derived(checkpoints.filter((row) => row.deltaMinor !== 0));
+  const cpCurrency = $derived(
+    summary?.accounts.find((account) => account.id === cpAccountId)?.currency ?? 'VND'
+  );
 
   async function load() {
     loading = true;
     error = null;
+    summary = null;
+    recent = [];
+    checkpoints = [];
     try {
       const range = monthRange();
       [summary, recent, checkpoints] = await Promise.all([
@@ -63,13 +69,13 @@
   }
 
   async function submitAccount() {
+    error = null;
+    notice = null;
     if (!accountName.trim()) {
       error = 'Nhập tên tài khoản.';
       return;
     }
     savingAccount = true;
-    error = null;
-    notice = null;
     try {
       await addAccount({
         name: accountName.trim(),
@@ -93,6 +99,8 @@
   }
 
   async function submitCheckpoint() {
+    error = null;
+    notice = null;
     if (!cpAccountId) {
       error = 'Chọn tài khoản cần đối soát.';
       return;
@@ -102,8 +110,6 @@
       return;
     }
     savingCheckpoint = true;
-    error = null;
-    notice = null;
     try {
       const account = summary?.accounts.find((item) => item.id === cpAccountId);
       await addCheckpoint({
@@ -265,7 +271,7 @@
         </select>
       </div>
       <div class="field">
-        <label for="acc-open">Số dư đầu kỳ</label>
+        <label for="acc-open">Số dư đầu kỳ ({accountCurrency})</label>
         <input id="acc-open" bind:value={opening} inputmode="decimal" placeholder="1.500.000" />
       </div>
       <div class="field">
@@ -330,7 +336,7 @@
         <DateField id="cp-date" bind:value={cpDate} />
       </div>
       <div class="field">
-        <label for="cp-bal">Số dư thực tế (sao kê)</label>
+        <label for="cp-bal">Số dư thực tế (sao kê, {cpCurrency})</label>
         <input id="cp-bal" bind:value={cpBalance} inputmode="decimal" placeholder="10.800.000" />
       </div>
     </div>

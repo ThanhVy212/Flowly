@@ -42,11 +42,13 @@
   let rows = $state<MonthRow[]>([]);
   let loadingYear = $state(true);
   let yearError = $state<string | null>(null);
+  let yearRequest = 0;
 
   let businessMonth = $state(todayIso().slice(0, 7));
   let business = $state<BusinessReportDto | null>(null);
   let loadingBusiness = $state(true);
   let businessError = $state<string | null>(null);
+  let businessRequest = 0;
   let busy = $state(false);
   let notice = $state<string | null>(null);
   let markReported = $state(true);
@@ -87,27 +89,38 @@
   }
 
   async function loadYear() {
+    const request = ++yearRequest;
     loadingYear = true;
     yearError = null;
+    overview = null;
+    rows = [];
     try {
-      overview = await getScopeOverview(year);
-      rows = toRows(overview.current, overview.previous);
+      const next = await getScopeOverview(year);
+      if (request !== yearRequest) return;
+      overview = next;
+      rows = toRows(next.current, next.previous);
     } catch (err) {
+      if (request !== yearRequest) return;
       yearError = message(err);
     } finally {
-      loadingYear = false;
+      if (request === yearRequest) loadingYear = false;
     }
   }
 
   async function loadBusiness() {
+    const request = ++businessRequest;
     loadingBusiness = true;
     businessError = null;
+    business = null;
     try {
-      business = await getBusinessReport(businessMonth);
+      const next = await getBusinessReport(businessMonth);
+      if (request !== businessRequest) return;
+      business = next;
     } catch (err) {
+      if (request !== businessRequest) return;
       businessError = message(err);
     } finally {
-      loadingBusiness = false;
+      if (request === businessRequest) loadingBusiness = false;
     }
   }
 
@@ -119,18 +132,21 @@
     busy = true;
     businessError = null;
     notice = null;
+    const month = businessMonth;
+    const mark = markReported;
     try {
-      const file = await pickSavePath(`chi-phi-doanh-nghiep-${businessMonth}.csv`, [
+      const file = await pickSavePath(`chi-phi-doanh-nghiep-${month}.csv`, [
         { name: 'CSV cho kế toán', extensions: ['csv'] }
       ]);
       if (!file) return;
-      business = await exportBusinessReport({
-        month: businessMonth,
+      const updated = await exportBusinessReport({
+        month,
         file,
-        markReported
+        markReported: mark
       });
-      notice = markReported
-        ? `Đã xuất CSV và đánh dấu ${business.reportedCount} giao dịch là đã gửi kế toán.`
+      if (businessMonth === month) business = updated;
+      notice = mark
+        ? `Đã xuất CSV và đánh dấu ${updated.reportedCount} giao dịch là đã gửi kế toán.`
         : 'Đã xuất CSV cho kế toán.';
     } catch (err) {
       businessError = message(err);
@@ -197,6 +213,8 @@
 
   {#if loadingYear}
     <div class="empty">Đang tải…</div>
+  {:else if yearError}
+    <div class="empty">Không tải được báo cáo năm {year}.</div>
   {:else if rows.length === 0}
     <div class="empty">Chưa có giao dịch đã duyệt trong năm {year}.</div>
   {:else}
@@ -302,6 +320,7 @@
           id="business-month"
           value={businessMonth}
           onchange={(event) => pickMonth(event.currentTarget.value)}
+          disabled={busy}
         >
           {#each monthChoices as choice (choice.value)}
             <option value={choice.value}>{choice.label}</option>
@@ -309,7 +328,7 @@
         </select>
       </div>
       <div class="field checkbox" style="padding-top:0">
-        <input id="mark-reported" type="checkbox" bind:checked={markReported} />
+        <input id="mark-reported" type="checkbox" bind:checked={markReported} disabled={busy} />
         <label for="mark-reported">Đánh dấu đã gửi</label>
       </div>
       <button class="btn" onclick={exportCsv} disabled={busy || !business || business.rowCount === 0}>
@@ -322,6 +341,8 @@
 
   {#if loadingBusiness}
     <div class="empty">Đang tải…</div>
+  {:else if businessError}
+    <div class="empty">Không tải được chi phí doanh nghiệp tháng {businessMonth}.</div>
   {:else if !business || business.rowCount === 0}
     <div class="empty">
       Chưa có khoản chi doanh nghiệp nào trong tháng {businessMonth}. Đánh dấu giao dịch là
