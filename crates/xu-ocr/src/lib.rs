@@ -1,9 +1,15 @@
 //! Offline receipt OCR and Vietnamese receipt-field parsing.
 //!
-//! The OCR engine is `Windows.Media.Ocr`, which ships with Windows 10/11 and
-//! needs no model download. Language coverage depends on installed OCR
-//! language packs: Vietnamese must be added in Windows Settings for reliable
-//! diacritics; the parser still works with English OCR for numbers and dates.
+//! Two engines, both fully offline:
+//!
+//! * `Windows.Media.Ocr`, which ships with Windows 10/11 and needs no model
+//!   download. Windows does **not** ship a Vietnamese OCR language pack, so it
+//!   falls back to `en-US`: numbers and dates still work, but Vietnamese
+//!   diacritics may be lost.
+//! * An **optional** Tesseract pack (see [`tesseract`]) with `vie.traineddata`,
+//!   installed separately by the user from the Settings screen. It is never
+//!   bundled with Flowly, so the installer stays small and the pack can be
+//!   removed again without touching the app.
 //!
 //! Real receipt images are **not** part of the repository. The smoke test in
 //! `tests/ocr_local.rs` runs only when `packs/vn/tests/real/ocr_bill/` exists.
@@ -15,6 +21,8 @@ use anyhow::Result;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
+
+pub mod tesseract;
 
 #[cfg(windows)]
 mod win;
@@ -39,29 +47,58 @@ pub struct ReceiptFields {
 }
 
 /// OCR an image and parse receipt fields.
+///
+/// A Vietnamese-capable Tesseract pack wins over the built-in engine; when
+/// Tesseract fails, Windows OCR is used as a fallback with a warning.
 pub fn read_receipt(path: &Path) -> Result<ReceiptFields> {
-    #[cfg(windows)]
-    {
-        let (text, language) = win::recognize(path)?;
-        let mut fields = parse_receipt_text(&text);
-        fields.raw_text = text;
-        fields.engine_language = language;
-        if let Some(lang) = &fields.engine_language {
-            if !lang.to_ascii_lowercase().starts_with("vi") {
+    if let Some(engine) = tesseract::active() {
+        match tesseract::recognize(&engine, path) {
+            Ok((text, language)) => {
+                let mut fields = parse_receipt_text(&text);
+                fields.raw_text = text;
+                fields.engine_language = Some(language);
+                return Ok(fields);
+            }
+            Err(error) => {
+                let mut fields = read_receipt_windows(path)?;
                 fields.warnings.push(format!(
-                    "OCR đang dùng {lang}; cài gói OCR tiếng Việt trong Windows để đọc dấu tốt hơn."
+                    "Tesseract không chạy được ({}); đã dùng Windows OCR.",
+                    format!("{error:#}")
                 ));
+                return Ok(fields);
             }
         }
-        Ok(fields)
     }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        Err(anyhow::anyhow!(
-            "OCR chỉ hỗ trợ Windows (Windows.Media.Ocr)."
-        ))
+    read_receipt_windows(path)
+}
+
+#[cfg(windows)]
+fn read_receipt_windows(path: &Path) -> Result<ReceiptFields> {
+    let (text, language) = win::recognize(path)?;
+    let mut fields = parse_receipt_text(&text);
+    fields.raw_text = text;
+    fields.engine_language = language;
+    if let Some(lang) = &fields.engine_language {
+        if !lang.to_ascii_lowercase().starts_with("vi") {
+            fields.warnings.push(format!(
+                "Windows OCR không có gói tiếng Việt; đang dùng {lang}. Số/ngày có thể đọc được nhưng dấu tiếng Việt có thể sai — hãy kiểm tra và sửa tay, hoặc cài gói OCR tiếng Việt (Tesseract) trong Cài đặt."
+            ));
+        }
     }
+    Ok(fields)
+}
+
+#[cfg(not(windows))]
+fn read_receipt_windows(path: &Path) -> Result<ReceiptFields> {
+    let _ = path;
+    Err(anyhow::anyhow!(
+        "OCR chỉ hỗ trợ Windows (Windows.Media.Ocr); hãy cài gói Tesseract tiếng Việt."
+    ))
+}
+
+/// OCR engine setup: Windows OCR languages plus an optional Tesseract pack.
+pub fn ocr_status() -> tesseract::OcrStatus {
+    tesseract::status()
 }
 
 /// Language tags of the OCR engines installed on this machine (e.g. `en-US`,
@@ -131,6 +168,7 @@ fn digit_count(text: &str) -> usize {
 }
 
 fn detect_currency(text: &str) -> &'static str {
+    static DOLLARS: OnceLock<Regex> = OnceLock::new();
     let upper = fold(text);
     if upper.contains("CNY")
         || upper.contains("RMB")
@@ -140,7 +178,14 @@ fn detect_currency(text: &str) -> &'static str {
         || upper.contains("人民币")
     {
         "CNY"
-    } else if upper.contains("USD") || upper.contains("US$") || upper.contains('$') {
+    } else if upper.contains("USD")
+        || upper.contains("US$")
+        // A lone "$" is often a misread "Số" (e.g. "$0: HD01"); require an
+        // actual two-digit amount such as "$10" or "$10.00".
+        || DOLLARS
+            .get_or_init(|| Regex::new(r"\$\s*\d[\d.,]*\d").expect("static dollar regex"))
+            .is_match(&upper)
+    {
         "USD"
     } else {
         "VND"
@@ -383,14 +428,15 @@ fn total_priority(folded: &str) -> Option<i32> {
     static DENY: OnceLock<Vec<Regex>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         [
-            (r"T\s*[O0Q6]?\s*N[GQ]\s*C[O0Q6]N[GQ]", 100),
+            (r"T\s*[O0Q6E]?\s*N[GQ]\s*C[O0Q6E]N[GQ]", 100),
             (r"GRAND\s*TOTAL", 100),
-            (r"T\s*[O0Q6]?\s*N[GQ]\s*THANH\s*T[O0Q6]AN", 96),
-            (r"T\s*[O0Q6]?\s*N[GQ]\s*TI[O0Q6EBN]N", 92),
-            (r"THANH\s*T[O0Q6]AN", 84),
-            (r"T\s*[O0Q6]?\s*N[GQ]", 76),
+            (r"T\s*[O0Q6E]?\s*N[GQ]\s*THANH\s*T[O0Q6E]AN", 96),
+            (r"T\s*[O0Q6E]?\s*N[GQ]\s*TI[O0Q6EBN]N", 92),
+            (r"TIEN\s*KHACH\s*,?\s*TRA", 88),
+            (r"THANH\s*T[O0Q6E]AN", 84),
+            (r"T\s*[O0Q6E]?\s*N[GQ]", 76),
             (r"TOTAL", 72),
-            (r"THANH\s*TI[O0Q6]N", 60),
+            (r"THANH\s*TI[O0Q6E]N", 60),
         ]
         .iter()
         .map(|(pattern, priority)| (Regex::new(pattern).expect("static total regex"), *priority))
@@ -557,6 +603,23 @@ mod tests {
         let text =
             "PHIÉU THANH TOÁN\n21070052990051966\nT6ng tibn: 187,954\nTlén cb thé: 187,500\n";
         assert_eq!(parse_receipt_text(text).total_minor, Some(187_954));
+    }
+
+    #[test]
+    fn tolerates_tesseract_vietnamese_misreads() {
+        // Tesseract with vie.traineddata keeps most diacritics but still
+        // misreads "Tổng" as "Téng"/"Teng" and splits "Tiền khách trả".
+        let text = "GÒ COFFEE\nNgày: 01/02/2022\nTien khách, trả 334,000,\n";
+        assert_eq!(parse_receipt_text(text).total_minor, Some(334_000));
+
+        let text = "NANA SHOP\nNgày: 05/09/2018\nTéng: 700,000.\n";
+        assert_eq!(parse_receipt_text(text).total_minor, Some(700_000));
+
+        // "$0"/"$6" here are Tesseract reading "Số", not US dollars.
+        let text = "HÓA ĐƠN BÁN HÀNG\n$0: H0010222-0134\nTổng: 334.000\n";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.currency, "VND");
+        assert_eq!(fields.total_minor, Some(334_000));
     }
 
     #[test]

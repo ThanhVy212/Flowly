@@ -36,8 +36,8 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Tách chi tiêu cá nhân / doanh nghiệp + báo cáo kế toán CSV | Xong; có test và kiểm chứng qua CLI + UI |
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
-| UI Tauri 2 + SvelteKit | Xong khung + 5 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
-| OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline) + nút "Đọc hóa đơn từ ảnh" trong màn Nhập tay; chất lượng phụ thuộc gói OCR tiếng Việt |
+| UI Tauri 2 + SvelteKit | Xong khung + 6 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê, Cài đặt); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
+| OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline) + nút "Đọc hóa đơn từ ảnh" trong màn Nhập tay; Windows không có gói OCR tiếng Việt nên mặc định dùng `en-US`, dấu có thể sai — có **gói Tesseract tiếng Việt tuỳ chọn**, cài/gỡ riêng ở màn Cài đặt (không kèm bộ cài) |
 | Dán tin nhắn/thông báo ngân hàng → gợi ý giao dịch (1 tin hoặc nhiều tin) | Xong parser heuristic + nút "Phân tích tin nhắn" trong màn Nhập tay; nhiều tin có bảng xem trước + nhập hàng loạt; CLI `xu parse-notification [--batch]` |
 | IMAP/OAuth, PDF, MoMo export, parser sao kê thật | Chưa (xem [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md)) |
 
@@ -80,8 +80,9 @@ cargo build -p xu-cli --no-default-features --features plain
 
 Mã ở `apps/windows/` (SvelteKit 2 + Svelte 5, `adapter-static`) và
 `apps/windows/src-tauri/` (backend Rust gọi thẳng các crate lõi, nên chống trùng,
-op-log và backup hành xử y như CLI). Năm màn hình: **Tổng quan**, **Nhập tay**,
-**Chờ duyệt**, **Báo cáo**, **Nhập sao kê**, kèm panel backup ở sidebar.
+op-log và backup hành xử y như CLI). Sáu màn hình: **Tổng quan**, **Nhập tay**,
+**Chờ duyệt**, **Báo cáo**, **Nhập sao kê**, **Cài đặt** (OCR tiếng Việt tuỳ
+chọn), kèm panel backup ở sidebar.
 
 Giao diện theo phong cách macOS (Sonoma/Sequoia): sidebar trong mờ, hairline
 separator, corner liên tục, bảng dạng inset list, chữ kiểu SF, công tắc và
@@ -157,15 +158,27 @@ các dòng đã import bị đứt. Lệnh CLI tương ứng: `xu checkpoint add
 **OCR hóa đơn**: engine [`crates/xu-ocr`](crates/xu-ocr) dùng `Windows.Media.Ocr`
 có sẵn trong Windows 10/11 — không tải model, không gửi ảnh lên mạng. Nút **Đọc
 hóa đơn từ ảnh** ở màn Nhập tay điền người bán, ngày, tổng tiền, số hóa đơn,
-VAT; luôn hiện văn bản OCR thô để đối chiếu trước khi lưu. Đo trên 10 ảnh thật:
-ngày 5/10, tổng tiền 5/10, người bán 10/10 (một số tên bị méo do OCR). Muốn đọc
-dấu tốt hơn, **chỉ cần thêm gói OCR tiếng Việt**, không phải đổi ngôn ngữ hiển
-thị của Windows: Settings → Time & Language → Language & region → **Add a
-language** → Tiếng Việt (bỏ chọn "Set as my display language") → **Language
-options** → Optional features → **OCR**. Kiểm tra bằng `xu ocr --languages`; nếu
-chưa có `vi-VN`, engine tự dùng `en-US` và cảnh báo. Đã bấm thử hộp thoại chọn
-ảnh native trên máy: chọn ảnh GÒ COFFEE → điền −334.000 ₫, 01/02/2022 + văn bản
-thô (hộp thoại **lưu** file vẫn chưa bấm thử).
+VAT; luôn hiện văn bản OCR thô để đối chiếu trước khi lưu.
+
+**OCR tiếng Việt (tuỳ chọn)**: Microsoft **không phát hành gói OCR `vi-VN`** cho
+Windows (bảng FOD chính thức không có tiếng Việt; Settings → Tiếng Việt →
+Language options cũng không hiện mục OCR), nên mặc định engine dùng `en-US`:
+đọc số/ngày tốt nhưng **dấu tiếng Việt có thể sai**. Muốn đọc dấu chính xác, cài
+**gói Tesseract tuỳ chọn** — không kèm trong bộ cài, không tự tải, gỡ riêng được:
+
+- Màn **Cài đặt** → *OCR tiếng Việt (tuỳ chọn)*: chọn file `flowly-ocr-vi.zip` để
+  cài vào `%APPDATA%\xu\ocr\tesseract`, bấm **Gỡ gói OCR của Flowly** để xoá
+  riêng; hoặc tự cài Tesseract + `vie.traineddata` lên máy — app tự nhận
+  (`Program Files`, `LocalAppData`, `PATH`, hoặc `XU_TESSERACT_DIR`).
+- CLI: `xu ocr --languages`, `xu ocr --install-pack <zip>`, `xu ocr --remove-pack`.
+- Chi tiết, cách tạo gói và giấy phép: [`docs/ocr-pack.md`](docs/ocr-pack.md).
+  Khi Tesseract lỗi hoặc thiếu `vie`, app tự quay về Windows OCR kèm cảnh báo.
+
+Đo trên 10 ảnh thật: Windows `en-US` — ngày 5/10, tổng tiền 5/10, người bán
+10/10, VAT 1/10; Tesseract `vie` — ngày 5/10, tổng tiền 8/10 (2 ảnh còn lại lệch
+1 chữ số), tên người bán giữ dấu tốt hơn. Đã bấm thử hộp thoại chọn ảnh native
+trên máy: chọn ảnh GÒ COFFEE → điền −334.000 ₫, 01/02/2022 + văn bản thô (hộp
+thoại **lưu** file vẫn chưa bấm thử).
 
 **Dán tin nhắn/thông báo**: ngân hàng không gửi email, nên màn Nhập tay có mục
 **Dán tin nhắn / thông báo ngân hàng** → dán nguyên văn SMS hoặc thông báo app →

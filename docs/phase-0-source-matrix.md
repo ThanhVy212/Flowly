@@ -11,7 +11,7 @@ về + OCR ảnh thông báo/hóa đơn. Không đăng nhập ngân hàng trong 
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | MB Bank — email giao dịch | IMAP + app password | email HTML/text | số tiền, chiều, thời điểm, số dư, nội dung, mã GD | — | **không có email** | — | **không khả dụng** (xác minh 2026-12-16) | — (bỏ qua) |
 | MB — ảnh thông báo app | Chụp màn hình thông báo/lịch sử → OCR | PNG/JPG | số tiền, thời điểm, nội dung, số dư | theo lúc chụp | giao dịch lẻ | 5–10 phút/lần | **đã có engine**, chưa đo trên thông báo | 5–10 ảnh thật đã che |
-| Hóa đơn giấy/ảnh | Chụp/scan → OCR | JPG/PNG/WebP | người bán, ngày, tổng, VAT, số HĐ | tức thời | chi phí có hóa đơn | 2–5 phút/lần | **đã đo 10 ảnh** (ngày 5/10, tổng 5/10) | duyệt nhãn + gói OCR tiếng Việt |
+| Hóa đơn giấy/ảnh | Chụp/scan → OCR | JPG/PNG/WebP | người bán, ngày, tổng, VAT, số HĐ | tức thời | chi phí có hóa đơn | 2–5 phút/lần | **đã đo 10 ảnh**: Windows `en-US` tổng 5/10; gói Tesseract `vie` tuỳ chọn tổng 8/10 (ngày 5/10) | duyệt nhãn 10 ảnh; gói Tesseract cài/gỡ riêng trong Cài đặt |
 | Techcombank — email | như trên | email | như trên | phút–giờ | chưa rõ | 0–20 | **giả thuyết** | 20–30 email đã che (nếu có) |
 | Techcombank — sao kê | Xuất CSV/Excel từ internet banking | CSV (Excel: **chưa hỗ trợ**) | ngày, diễn giải, số tiền/debit-credit, số dư, mã GD | theo kỳ sao kê | đầy đủ nếu xuất đúng kỳ | 20–60 phút/lần | **giả thuyết** | 1 file CSV thật (đã che) + tên cột |
 | ACB — sao kê | Xuất CSV | CSV | như trên | theo kỳ | đầy đủ nếu xuất đúng kỳ | 20–60 phút/lần | **giả thuyết** (chỉ có file synthetic) | 1 file CSV thật (đã che) |

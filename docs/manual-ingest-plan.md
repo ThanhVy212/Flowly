@@ -127,4 +127,6 @@ Còn làm:
 2. File export/sao kê MoMo, hoặc ảnh lịch sử không cắt dòng.
 3. Bảng map thẻ ↔ tài khoản (`docs/data-samples/card-map.template.csv`).
 4. Duyệt nhãn 10 hóa đơn (`docs/data-samples/ocr-labels.template.csv`).
-5. Cài **gói OCR tiếng Việt** (không cần đổi ngôn ngữ hiển thị Windows).
+5. Gói OCR tiếng Việt đã có (Tesseract tuỳ chọn, cài/gỡ riêng trong Cài đặt);
+   chỉ cần duyệt nhãn 10 ảnh; không bắt buộc cài nếu chấp nhận `en-US` + đối
+   chiếu tay.

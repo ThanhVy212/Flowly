@@ -112,7 +112,8 @@ enum Command {
     },
     /// Kiểm tra sức khỏe DB, khóa, bản backup.
     Doctor,
-    /// Đọc hóa đơn từ ảnh bằng OCR có sẵn của Windows (không gửi ảnh lên mạng).
+    /// Đọc hóa đơn từ ảnh bằng OCR offline (Windows.Media.Ocr, hoặc gói
+    /// Tesseract tiếng Việt tuỳ chọn). Không gửi ảnh lên mạng.
     Ocr {
         image: Option<PathBuf>,
         /// In JSON để máy khác đọc.
@@ -121,9 +122,15 @@ enum Command {
         /// In cả văn bản OCR thô để chỉnh parser.
         #[arg(long)]
         text: bool,
-        /// Liệt kê ngôn ngữ OCR đã cài trên máy.
+        /// Liệt kê engine/ngôn ngữ OCR đang có.
         #[arg(long)]
         languages: bool,
+        /// Cài gói OCR tiếng Việt (Tesseract) từ file .zip vào thư mục dữ liệu.
+        #[arg(long)]
+        install_pack: Option<PathBuf>,
+        /// Gỡ gói OCR tiếng Việt đã cài trong thư mục dữ liệu.
+        #[arg(long)]
+        remove_pack: bool,
     },
     /// Phân tích tin nhắn/thông báo ngân hàng đã dán (gợi ý, không lưu).
     ParseNotification {
@@ -1335,27 +1342,30 @@ fn run() -> Result<()> {
             json,
             text,
             languages,
+            install_pack,
+            remove_pack,
         } => {
-            if languages {
-                let installed = xu_ocr::available_languages()?;
-                if installed.is_empty() {
-                    println!("Chưa có ngôn ngữ OCR nào trên máy.");
-                } else {
-                    println!("Ngôn ngữ OCR đã cài:");
-                    for tag in installed {
-                        let mark = if tag.to_ascii_lowercase().starts_with("vi") {
-                            "  ← tiếng Việt"
-                        } else {
-                            ""
-                        };
-                        println!("  {tag}{mark}");
-                    }
-                }
+            if let Some(zip) = install_pack {
+                let status = xu_ocr::tesseract::install_from_zip(&zip)?;
+                println!("Đã cài gói OCR tiếng Việt.");
+                print_ocr_status(&status);
+                return Ok(());
+            }
+            if remove_pack {
+                let removed = xu_ocr::tesseract::remove_pack()?;
                 println!(
-                    "Thêm: Settings → Time & Language → Language & region → \
-                     Tiếng Việt → Language options → Optional features → OCR \
-                     (không cần đổi ngôn ngữ hiển thị của Windows)."
+                    "{}",
+                    if removed {
+                        "Đã gỡ gói OCR tiếng Việt khỏi thư mục dữ liệu."
+                    } else {
+                        "Không có gói OCR nào trong thư mục dữ liệu."
+                    }
                 );
+                print_ocr_status(&xu_ocr::ocr_status());
+                return Ok(());
+            }
+            if languages {
+                print_ocr_status(&xu_ocr::ocr_status());
                 return Ok(());
             }
             let image =
@@ -1757,6 +1767,43 @@ fn format_signed_minor(minor: i64, currency: &str) -> String {
         format!("+{text}")
     } else {
         text
+    }
+}
+
+fn print_ocr_status(status: &xu_ocr::tesseract::OcrStatus) {
+    if status.windows_languages.is_empty() {
+        println!("Windows OCR: chưa có ngôn ngữ nào.");
+    } else {
+        println!("Windows OCR: {}", status.windows_languages.join(", "));
+    }
+    match &status.tesseract {
+        Some(tesseract) => println!(
+            "Tesseract:   {} tại {} — ngôn ngữ: {}{}",
+            tesseract.version,
+            tesseract.dir,
+            tesseract.languages.join(", "),
+            if tesseract.has_vietnamese {
+                " (có tiếng Việt)"
+            } else {
+                " (THIẾU vie.traineddata)"
+            }
+        ),
+        None => println!(
+            "Tesseract:   chưa cài (tuỳ chọn). Tải gói rồi cài bằng \
+             `xu ocr --install-pack <file.zip>` hoặc màn Cài đặt trong app."
+        ),
+    }
+    if status.active == "tesseract" {
+        println!(
+            "Đang dùng:   {} — đọc được dấu tiếng Việt.",
+            status.active_language.as_deref().unwrap_or("Tesseract")
+        );
+    } else {
+        println!(
+            "Đang dùng:   Windows OCR ({}) — dấu tiếng Việt có thể sai.",
+            status.active_language.as_deref().unwrap_or("en-US")
+        );
+        println!("Xem docs/ocr-pack.md để cài gói OCR tiếng Việt (Tesseract) tuỳ chọn.");
     }
 }
 

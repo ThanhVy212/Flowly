@@ -234,6 +234,24 @@ export interface ReceiptFieldsDto {
   warnings: string[];
 }
 
+export interface TesseractStatusDto {
+  dir: string;
+  exe: string;
+  version: string;
+  languages: string[];
+  source: 'managed' | 'env' | 'system' | 'path' | string;
+  hasVietnamese: boolean;
+}
+
+export interface OcrStatusDto {
+  windowsLanguages: string[];
+  tesseract: TesseractStatusDto | null;
+  active: 'tesseract' | 'windows' | string;
+  activeLanguage: string | null;
+  packDir: string | null;
+  packManaged: boolean;
+}
+
 export interface ParsedNotificationDto {
   amountMinor: number;
   occurredDate: string | null;

@@ -11,6 +11,7 @@ import type {
   FxRateDto,
   ImportPreviewDto,
   ImportReportDto,
+  OcrStatusDto,
   SaveProfileInput,
   StatementHeadDto,
   NotificationBatchItemDto,
@@ -211,6 +212,18 @@ export async function createBackup(input: {
 
 export async function readReceipt(path: string): Promise<ReceiptFieldsDto> {
   return call<ReceiptFieldsDto>('read_receipt', { path });
+}
+
+export async function ocrStatus(): Promise<OcrStatusDto> {
+  return call<OcrStatusDto>('ocr_status');
+}
+
+export async function installOcrPack(file: string): Promise<OcrStatusDto> {
+  return call<OcrStatusDto>('install_ocr_pack', { file });
+}
+
+export async function removeOcrPack(): Promise<OcrStatusDto> {
+  return call<OcrStatusDto>('remove_ocr_pack');
 }
 
 export async function parseNotification(text: string): Promise<ParsedNotificationDto> {

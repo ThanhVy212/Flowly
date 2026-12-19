@@ -226,7 +226,7 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
 
 - Engine: [`crates/xu-ocr`](crates/xu-ocr) gọi `Windows.Media.Ocr` — có sẵn trong
   Windows 10/11, không tải model, không cần admin, không gửi ảnh đi đâu.
-- Ưu tiên `vi-VN`, tự lùi về `en-US` và **cảnh báo** nếu thiếu gói tiếng Việt.
+- Ưu tiên `vi-VN`, tự lùi về `en-US` và **cảnh báo** nếu không có engine tiếng Việt.
 - Dựng lại **hàng thị giác** từ bounding box của từ (cột nhãn + cột số tiền trên
   cùng một dòng giấy) trước khi parse, vì OCR hay trả nhãn và số thành hai dòng
   rời nhau. Parser chịu được biến dạng thường gặp: `Tổng` → `T6nq`/`T6ng tibn`,
@@ -234,8 +234,9 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
 - Đo trên 10 ảnh thật (gói `en-US`): ngày 5/10, tổng tiền 5/10, người bán 10/10,
   VAT 1/10. Không tự lưu: UI luôn hiện văn bản OCR thô và cảnh báo để người dùng
   sửa. Đã bấm thử trên cửa sổ thật: hộp thoại chọn ảnh native → ảnh GÒ COFFEE
-  điền −334.000 ₫, 01/02/2022. Cài gói OCR tiếng Việt sẽ cải thiện dấu; nếu vẫn
-  chưa đủ, cân nhắc Tesseract/PaddleOCR sau (đổi backend, giữ nguyên parser).
+  điền −334.000 ₫, 01/02/2022. Windows không có gói OCR tiếng Việt (xem D25);
+  nếu cần dấu chính xác, cân nhắc Tesseract/PaddleOCR sau (đổi backend, giữ
+  nguyên parser).
 - Ảnh thật nằm ở `packs/vn/tests/real/ocr_bill/` và **đã gitignore**; nhãn đối
   chiếu ở `docs/data-samples/ocr-labels.template.csv` (cũng không chứa ảnh).
 
@@ -250,10 +251,9 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   (năm/thẻ/giờ). Không chắc thì cảnh báo, mặc định chi.
 - UI Nhập tay: mục **Dán tin nhắn / thông báo ngân hàng** + nút **Phân tích tin
   nhắn**; nhớ tài khoản dùng lần trước. CLI: `xu parse-notification --text ...`.
-- OCR: `xu ocr --languages` liệt kê gói OCR đã cài. **Không cần đổi ngôn ngữ
-  hiển thị Windows** — chỉ thêm tiếng Việt (bỏ chọn "Set as my display language")
-  + Optional features → OCR; kiểm tra lại bằng `xu ocr --languages` (hiện máy
-  có `en-US`, `zh-Hans-CN`, chưa có `vi-VN`).
+- OCR: `xu ocr --languages` liệt kê engine OCR đã cài. Windows **không có gói
+  OCR tiếng Việt** (xem D25), nên không cần đổi ngôn ngữ hiển thị; máy này có
+  `en-US`, `zh-Hans-CN` và engine tự dùng `en-US`.
 - Chưa làm (theo kế hoạch M1–M4): PDF sao kê, bảng map thẻ ↔ tài khoản,
   checklist đầu tháng, độ phủ tháng, hàng đợi chưa phân loại, OCR lịch sử MoMo.
 - Đã bổ sung tiếp trong M1 (đã bấm thử UI thật): **cảnh báo trùng mềm** (cùng
@@ -306,6 +306,58 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   động cho tài khoản ngoại tệ chưa có tỷ giá từng dòng. OCR nhận diện VND/USD/CNY.
 - Còn mở: có cần nhập tỷ giá theo ngày một lần cho cả loạt giao dịch/import không,
   và có thêm nguồn tỷ giá tham khảo (vẫn lưu snapshot) hay chỉ nhập tay.
+
+## D25. Windows OCR không có gói tiếng Việt
+
+- Kiểm tra ngày 19/12/2026 trên Windows 11 Home Single Language build 26300:
+  `C:\Windows\OCR` chỉ có `en-us`, `zh-cn`; `xu ocr --languages` trả `en-US`,
+  `zh-Hans-CN`; Settings → Tiếng Việt → Language options **không có mục OCR**
+  (chỉ Basic typing, Handwriting, Text-to-speech, Speech recognition).
+- Bảng FOD chính thức của Microsoft có `Microsoft-Windows-LanguageFeatures-OCR-*`
+  cho nhiều ngôn ngữ nhưng **không có `OCR-vi-vn`**; vì vậy
+  `Language.OCR~~~vi-VN~0.0.1.0` không cài được trên bản Windows này. Đây không
+  phải lỗi thiếu workload hay lỗi cài đặt.
+- Quyết định: giữ `Windows.Media.Ocr` + fallback `en-US` cho số/ngày; luôn hiện
+  văn bản thô và cảnh báo dấu tiếng Việt có thể sai. Không hướng dẫn người dùng
+  cài gói `vi-VN` nữa. OCR dấu chính xác do gói Tesseract tuỳ chọn đảm nhiệm —
+  xem D26.
+
+## D26. OCR tiếng Việt tuỳ chọn: gói Tesseract cài/gỡ riêng
+
+- Yêu cầu người dùng: thêm backend offline Tesseract/PaddleOCR (`vie`) cho dấu
+  chính xác, nhưng phải là gói **tuỳ chọn cài riêng, gỡ riêng**, không nằm
+  trong bộ cài chính thức.
+- Quyết định: thêm backend gọi `tesseract.exe` (tiến trình ngoài, không link
+  thư viện, không kèm binary/model trong bộ cài) trong `crates/xu-ocr/src/
+  tesseract.rs`. Tự nhận Tesseract theo thứ tự: `XU_TESSERACT_DIR`, gói Flowly
+  quản lý `%APPDATA%\xu\ocr\tesseract`, `Program Files(\x86)\Tesseract-OCR`,
+  `%LOCALAPPDATA%\Programs\Tesseract-OCR`, `PATH`. Chỉ dùng engine Tesseract
+  khi `--list-langs` có `vie`; thiếu `vie`/chạy lỗi thì quay về
+  `Windows.Media.Ocr` kèm cảnh báo.
+- Màn **Cài đặt** mới (nav thứ 6): xem engine đang dùng; cài gói từ file `.zip`
+  (phải có `tesseract.exe` + `tessdata/vie.traineddata`) vào thư mục dữ liệu;
+  gỡ gói Flowly khỏi thư mục dữ liệu. Giải nén an toàn: từ chối đường dẫn tuyệt
+  đối/`..`, chỉ lấy file dưới thư mục chứa `tesseract.exe`, giới hạn 512 MB /
+  5 000 file, giải nén vào thư mục staging, chạy thử `--list-langs` rồi mới thay
+  gói cũ (zip lỗi không làm mất gói đang chạy). Tesseract cài hệ thống thì gỡ
+  bằng uninstaller của Tesseract.
+- CLI: `xu ocr --languages` (in cả Tesseract), `xu ocr --install-pack <zip>`,
+  `xu ocr --remove-pack`. Không tự tải gói từ mạng; Tesseract và
+  `*.traineddata` (Apache-2.0) do người dùng tự tải — hướng dẫn và script tạo
+  gói ở [`docs/ocr-pack.md`](ocr-pack.md), `scripts/make-ocr-pack.ps1`.
+- Parser sửa kèm cho output Tesseract `vie`: nhận `Téng` (Tổng) và nhãn
+  `Tiền khách trả`; `$` chỉ tính USD khi có số từ 2 chữ số (`$10`, `$10.00`) để
+  `Số` bị OCR thành `$0`/`$6` không biến bill VND thành USD.
+- Kiểm chứng ngày 19/12/2026 (gỡ sạch Tesseract khỏi máy sau khi thử): Tesseract
+  5.4.0 UB Mannheim + `vie.traineddata` (`tessdata_fast`, 531 KB), 10 ảnh thật —
+  Windows `en-US` ngày 5/10, tổng 5/10, người bán 10/10, VAT 1/10; Tesseract
+  `vie` ngày 5/10, tổng 8/10 (2 ảnh còn sai chữ số), người bán giữ dấu tốt hơn.
+  Tạo gói bằng `scripts/make-ocr-pack.ps1` (59,8 MB), `xu ocr --install-pack`
+  cài vào `%APPDATA%\xu\ocr\tesseract` → `xu ocr` dùng `vi-VN (Tesseract)` →
+  `--remove-pack` xoá sạch, về lại Windows OCR. Zip lỗi bị từ chối, không để
+  sót thư mục staging.
+- Chưa làm: PaddleOCR; chưa duyệt nhãn 10 ảnh để chốt % chính xác; bản build
+  chính thức không kèm gói (đúng yêu cầu).
 
 ## Quyết định còn mở
 

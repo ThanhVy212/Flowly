@@ -4,13 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Offline receipt OCR (Windows.Media.Ocr) and Vietnamese receipt field parsing"
+description = "Offline receipt OCR (Windows.Media.Ocr or optional Tesseract pack) and Vietnamese receipt field parsing"
 
 [dependencies]
 anyhow = { workspace = true }
+dirs = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
+tempfile = { workspace = true }
 unicode-normalization = { workspace = true }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [target.'cfg(windows)'.dependencies]

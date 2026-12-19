@@ -13,7 +13,7 @@ Phạm vi: plan-v3, giai đoạn 0 + phần lõi giai đoạn 1.
 | --- | --- | --- |
 | Lõi dữ liệu trên Windows | **GO** | 66 test xanh; CLI chạy end-to-end |
 | Phân loại cá nhân / doanh nghiệp + báo cáo kế toán | **GO** | schema v2, CSV UTF-8 BOM, đã kiểm chứng qua CLI và UI |
-| OCR hóa đơn | **GO có điều kiện** | engine offline đã chạy trên 10 ảnh thật; độ chính xác phụ thuộc gói OCR tiếng Việt |
+| OCR hóa đơn | **GO có điều kiện** | engine offline đã chạy trên 10 ảnh thật; Windows không có gói OCR tiếng Việt nên mặc định dùng `en-US`, dấu có thể sai; gói Tesseract `vie` tuỳ chọn cài/gỡ riêng đã hoạt động (tổng 8/10) |
 | SQLCipher trên máy này | **GO (GNU)**, **GO sau khi cài MSVC** | đã mở DB mã hóa, `cipher_version = 4.21.0 community` |
 | Backup/restore | **GO** | roundtrip test + restore thật vào DB mới, số dư khớp manifest |
 | Parser ngân hàng thật | **NO-GO (chưa đủ dữ liệu)** | chưa có mẫu thật; mọi template là giả thuyết |
@@ -197,10 +197,15 @@ cargo test -p xu-ocr
   chưa chọn danh mục thì ô danh mục vẫn trống.
 - Sửa lỗi: `addTransaction` gửi `reimbursable: false` khi không phải doanh
   nghiệp (trước đây Tauri từ chối "missing required key `reimbursable`").
-- OCR: ngôn ngữ `vi-VN` đã có trong danh sách ngôn ngữ Windows nhưng **gói OCR
-  tiếng Việt chưa cài** (`C:\Windows\OCR` chỉ có `en-us`, `zh-cn`;
-  `xu ocr --languages` chỉ trả `en-US`, `zh-Hans-CN`) — cần cài Optional
-  feature **OCR** của tiếng Việt rồi đo lại 10 ảnh.
+- OCR: ngôn ngữ `vi-VN` có trong danh sách ngôn ngữ Windows nhưng **Windows không
+  phát hành gói OCR tiếng Việt** (`C:\Windows\OCR` chỉ có `en-us`, `zh-cn`;
+  `xu ocr --languages` chỉ trả `en-US`, `zh-Hans-CN`; Settings không có mục OCR
+  cho Tiếng Việt). Đây là giới hạn của Windows, không phải lỗi cài đặt; engine
+  mặc định dùng `en-US` và cảnh báo dấu có thể sai.
+- OCR tiếng Việt tuỳ chọn (D26): thêm backend Tesseract + màn **Cài đặt** cài/gỡ
+  gói `.zip` riêng; đã chạy thật với Tesseract 5.4 + `vie` (`tessdata_fast`):
+  `xu ocr --install-pack` → `vi-VN (Tesseract)` → `--remove-pack` sạch; 10 ảnh
+  thật tổng tiền 8/10 (Windows `en-US`: 5/10), ngày 5/10. Không kèm trong bộ cài.
 
 ### 2.9 Dán nhiều tin nhắn & sao kê Excel (đã chạy CLI + UI thật)
 
@@ -296,7 +301,7 @@ cargo test -p xu-ocr
 | Excel/PDF sao kê | mẫu thật; PDF chưa có thư viện/mẫu | Excel `.xlsx/.xls/.xlsb/.ods` đã đọc được (sheet đầu, `skip_rows`, kiểm chứng bằng file tổng hợp); PDF chưa |
 | IMAP/OAuth (tuỳ chọn) | tài khoản email + quyết định lưu token | không còn bắt buộc cho MVP |
 | UI: hộp thoại lưu/chọn file | thao tác tay trên hộp thoại Windows | chọn ảnh OCR đã bấm thử; lưu backup/CSV/profile và chọn sao kê (CSV/Excel) còn dùng đường dẫn nhập tay |
-| OCR tiếng Việt chính xác cao | gói OCR tiếng Việt của Windows + nhãn đã duyệt | hiện dùng `en-US` nên mất dấu; ngày/tổng vẫn đọc được 5/10 |
+| OCR tiếng Việt chính xác cao | đã có gói Tesseract `vie` tuỳ chọn + nhãn đã duyệt | Windows không có gói OCR `vi-VN`; mặc định `en-US` được 5/10 tổng tiền; gói Tesseract `vie` (cài/gỡ riêng) được 8/10, còn 2 ảnh sai chữ số |
 | Build phát hành | MSVC + ký số (tùy chọn) | bản GNU chỉ để dev; NSIS chưa chạy |
 | Crash safety | test giả lập kill -9 | mới dựa trên transaction/WAL |
 | `cargo audit`/CI | cấu hình CI | chưa quét lỗ hổng định kỳ |
@@ -319,9 +324,10 @@ cargo test -p xu-ocr
 
    Không còn chặn việc phát triển UI: frontend đã chốt SvelteKit và khung UI đã
    chạy bằng GNU (xem §2.4).
-3. **OCR (không còn chặn code)**: cài gói OCR tiếng Việt để đọc dấu tốt hơn và
-   duyệt lại `docs/data-samples/ocr-labels.template.csv`; engine đã chạy, không
-   gửi ảnh lên cloud.
+3. **OCR (không còn chặn code)**: duyệt lại
+   `docs/data-samples/ocr-labels.template.csv` để đo với `en-US` và với gói
+   Tesseract `vie` tuỳ chọn (đã có trong màn Cài đặt, xem
+   [`docs/ocr-pack.md`](ocr-pack.md)); engine không gửi ảnh lên cloud.
 
 ### Nên có
 
@@ -335,7 +341,7 @@ cargo test -p xu-ocr
 | --- | --- | --- |
 | Ngân hàng không gửi email/SMS miễn phí, sao kê trễ | cao | nhập từ file sao kê tự tải + OCR ảnh thông báo + nhập tay; đo thời gian nhập/tháng so với ngưỡng 30 phút |
 | Định dạng email/sao kê thật khác giả thuyết | cao | template TOML sửa được không cần build lại; dry-run trước |
-| OCR tiếng Việt sai dấu/số tiền | trung bình | không tự lưu, luôn hiện văn bản thô; cài gói OCR tiếng Việt; cân nhắc Tesseract sau |
+| OCR tiếng Việt sai dấu/số tiền | trung bình | không tự lưu, luôn hiện văn bản thô; gói Tesseract `vie` tuỳ chọn (8/10) hoặc Windows `en-US` (5/10) |
 | Khóa DB nằm cạnh DB | trung bình | DPAPI/Credential Manager ở giai đoạn 2 (đã ghi threat model) |
 | Quên mật khẩu backup | trung bình | cảnh báo rõ; cân nhắc recovery key |
 | Dedup bỏ sót/gộp sai | trung bình | pending + flag + unmerge; không tự xóa |
@@ -351,8 +357,8 @@ cargo test -p xu-ocr
    CSV sao kê (chọn ảnh OCR đã bấm thử), hiển thị danh mục/ngân sách. Thêm luật
    tự gợi ý cá nhân/doanh nghiệp theo merchant (chỉ gợi ý, không tự gán).
 3. Cài MSVC + WebView2 → build `xu-cli` và `xu-windows` bản release, đóng gói NSIS.
-4. Cài gói OCR tiếng Việt, duyệt nhãn 10 ảnh, đo lại độ chính xác; nếu chưa đủ
-   mới đổi backend sang Tesseract/PaddleOCR.
+4. Duyệt nhãn 10 ảnh, đo lại độ chính xác với `en-US` và gói Tesseract `vie`
+   (cài/gỡ riêng trong Cài đặt); nếu vẫn cần tốt hơn mới cân nhắc PaddleOCR.
 5. Cầu nối thông báo điện thoại (Android notification / iOS Shortcut) chỉ khi có
    thiết bị thứ hai; không lưu credentials ngân hàng.
 6. PDF sao kê, MoMo, ngân sách, định kỳ (giai đoạn 3); bảng map thẻ khi có mẫu

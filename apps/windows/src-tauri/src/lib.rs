@@ -1394,6 +1394,23 @@ fn read_receipt(path: String) -> std::result::Result<xu_ocr::ReceiptFields, Stri
 }
 
 #[tauri::command]
+fn ocr_status() -> xu_ocr::tesseract::OcrStatus {
+    xu_ocr::ocr_status()
+}
+
+#[tauri::command]
+fn install_ocr_pack(file: String) -> std::result::Result<xu_ocr::tesseract::OcrStatus, String> {
+    xu_ocr::tesseract::install_from_zip(Path::new(&file)).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn remove_ocr_pack() -> std::result::Result<xu_ocr::tesseract::OcrStatus, String> {
+    xu_ocr::tesseract::remove_pack()
+        .map_err(|error| format!("{error:#}"))
+        .map(|_| xu_ocr::ocr_status())
+}
+
+#[tauri::command]
 fn parse_notification(text: String) -> std::result::Result<xu_ingest::ParsedNotification, String> {
     parse_bank_notification(&text).map_err(|error| format!("{error:#}"))
 }
@@ -1434,6 +1451,9 @@ pub fn run() {
             statement_head,
             save_statement_profile,
             read_receipt,
+            ocr_status,
+            install_ocr_pack,
+            remove_ocr_pack,
             parse_notification,
             parse_notifications,
             create_backup

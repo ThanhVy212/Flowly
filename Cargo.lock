@@ -4740,12 +4740,15 @@ name = "xu-ocr"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "image",
  "regex",
  "serde",
+ "tempfile",
  "unicode-normalization",
  "windows",
  "windows-future",
+ "zip",
 ]
 
 [[package]]

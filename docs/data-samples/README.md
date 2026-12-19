@@ -98,7 +98,7 @@ app và tài khoản, chọn một trong các cách sau (cách nào cũng dùng 
 4. Nếu không lấy được file: **forward email biên lai MoMo** (giữ nguyên, không
    forward dạng văn bản) hoặc chụp **toàn bộ màn hình lịch sử** (không cắt dòng,
    không che mất số tiền/ngày). Ảnh chụp sẽ được OCR để gợi ý, nhưng luôn phải
-   sửa tay vì độ chính xác phụ thuộc gói OCR tiếng Việt.
+   sửa tay vì Windows OCR không có gói tiếng Việt (engine dùng `en-US`, dấu có thể sai).
 
 Cần thấy rõ: ngày giờ, số tiền, chiều thu/chi, nội dung, người nhận/người gửi,
 mã giao dịch, phí (nếu có). Nếu có cả chuyển tiền nội bộ giữa ví và ngân hàng
@@ -147,18 +147,22 @@ Nhãn đối chiếu nằm ở [`ocr-labels.template.csv`](ocr-labels.template.c
 bao nhiêu %. Không cần nhập từng món; app chỉ cần người bán, ngày, tổng tiền,
 VAT, số hóa đơn để điền sẵn form.
 
-Engine đã chốt: **`Windows.Media.Ocr`** (offline, có sẵn trong Windows 10/11,
+Engine mặc định: **`Windows.Media.Ocr`** (offline, có sẵn trong Windows 10/11,
 không tải model, không gửi ảnh lên mạng) — xem
-[`crates/xu-ocr`](../../crates/xu-ocr). Máy này hiện có OCR `en-US` và
-`zh-Hans-CN`; tiếng Việt đã được thêm vào danh sách ngôn ngữ Windows nhưng
-**gói OCR tiếng Việt chưa cài** (`C:\Windows\OCR` chưa có `vi-vn`). Cách cài
-không cần đổi ngôn ngữ hiển thị: Settings → Time & Language → Language &
-region → **Add a language** → Tiếng Việt (bỏ chọn "Set as my display
-language") → Language options → Optional features → **OCR**; hoặc PowerShell
-admin: `Add-WindowsCapability -Online -Name Language.OCR~~~vi-VN~0.0.1.0`.
-Kiểm tra bằng `xu ocr --languages`. Đo trên 10 ảnh với `en-US`: ngày 5/10, tổng
-tiền 5/10, người bán 10/10, VAT 1/10. Nếu sau khi cài gói tiếng Việt vẫn chưa
-đủ, mới cân nhắc đổi backend sang Tesseract/PaddleOCR (parser giữ nguyên).
+[`crates/xu-ocr`](../../crates/xu-ocr). Máy này có OCR `en-US` và
+`zh-Hans-CN`. **Windows không phát hành gói OCR tiếng Việt**: bảng FOD chính
+thức không có `OCR-vi-vn`, và Settings → Tiếng Việt → Language options cũng
+không hiện mục OCR (chỉ Basic/Handwriting/Text-to-speech/Speech). Vì vậy không
+thể cài `Language.OCR~~~vi-VN`; engine tự dùng `en-US`, đọc số/ngày tốt nhưng
+dấu tiếng Việt có thể sai. Kiểm tra bằng `xu ocr --languages`. Đo trên 10 ảnh
+với `en-US`: ngày 5/10, tổng tiền 5/10, người bán 10/10, VAT 1/10.
+
+Muốn đọc dấu chính xác: cài **gói Tesseract tiếng Việt tuỳ chọn** (không kèm
+bộ cài, không tự tải — xem [`docs/ocr-pack.md`](../ocr-pack.md)): màn **Cài đặt**
+→ *Cài gói OCR từ file .zip…* hoặc tự cài Tesseract + `vie.traineddata` lên máy
+để app tự nhận. Đo với Tesseract 5.4 + `vie` (`tessdata_fast`) trên cùng 10 ảnh:
+ngày 5/10, tổng tiền 8/10 (2 ảnh còn đọc sai chữ số), tên người bán giữ dấu tốt
+hơn. Gỡ gói bằng nút trong Cài đặt hoặc `xu ocr --remove-pack`.
 
 UI: màn **Nhập tay** → nút **Đọc hóa đơn từ ảnh**; CLI: `xu ocr <ảnh> [--json]
 [--text]`. Luôn hiện văn bản OCR thô để đối chiếu trước khi lưu.
@@ -206,8 +210,10 @@ HĐ). Chỉ khi bạn xác nhận các dòng này mới coi là "đáp án" (`ve
 
 Tôi sẽ:
 
-0. **OCR**: cài gói OCR tiếng Việt, duyệt lại nhãn 10 ảnh, đo độ chính xác; chỉ
-   đổi backend nếu vẫn chưa đủ.
+0. **OCR**: Windows không có gói OCR tiếng Việt, nên đã thêm gói Tesseract tuỳ
+   chọn (cài/gỡ riêng trong Cài đặt, xem [`docs/ocr-pack.md`](../ocr-pack.md)).
+   Duyệt lại nhãn 10 ảnh để đo độ chính xác với `en-US` và với gói Tesseract
+   `vie`; nếu vẫn chưa đủ mới cân nhắc PaddleOCR.
 1. Đọc từng mẫu, ghi lại **cấu trúc thật** (header, nhãn, định dạng số/ngày).
 2. Sửa template trong `packs/vn/`, thêm test bằng chính mẫu đã che.
 3. Chạy dry-run trên toàn bộ mẫu, đối chiếu số dòng/số tiền, chỉ đánh dấu

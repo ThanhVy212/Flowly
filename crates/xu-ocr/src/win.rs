@@ -217,7 +217,8 @@ fn create_engine() -> Result<OcrEngine> {
     OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| {
         anyhow!(
             "Windows chưa có OCR engine. Vào Settings → Time & Language → Language & region \
-             → thêm Tiếng Việt (hoặc English) kèm optional feature OCR."
+             → thêm English (hoặc ngôn ngữ có gói OCR) kèm optional feature OCR. \
+             Windows hiện không phát hành gói OCR tiếng Việt."
         )
     })
 }
