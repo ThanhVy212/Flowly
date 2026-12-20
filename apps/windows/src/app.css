@@ -149,8 +149,7 @@ a:hover {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 0 14px;
+  padding: 0;
   background: var(--sidebar);
   backdrop-filter: saturate(180%) blur(24px);
   -webkit-backdrop-filter: saturate(180%) blur(24px);
@@ -162,61 +161,60 @@ a:hover {
   -webkit-user-select: none;
 }
 
-.traffic {
+/* Windows-style caption buttons: flush right, minimize / maximize / close. */
+.window-controls {
+  margin-left: auto;
+  align-self: stretch;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: stretch;
+  height: 100%;
 }
 
-.tl {
-  width: 12px;
-  height: 12px;
+.win-btn {
+  width: 46px;
+  height: 100%;
   padding: 0;
   border: none;
-  border-radius: 50%;
-  position: relative;
-  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.16);
-}
-
-.tl.close {
-  background: #ff5f57;
-}
-
-.tl.min {
-  background: #febc2e;
-}
-
-.tl.max {
-  background: #28c840;
-}
-
-.tl::after {
-  position: absolute;
-  inset: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
   display: grid;
   place-items: center;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1;
-  color: rgba(0, 0, 0, 0.55);
-  opacity: 0;
-  transition: opacity 0.12s ease;
+  cursor: default;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
-.tl.close::after {
-  content: '×';
+.win-btn:hover {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
 }
 
-.tl.min::after {
-  content: '–';
+.win-btn:active {
+  background: color-mix(in srgb, var(--ink) 15%, transparent);
 }
 
-.tl.max::after {
-  content: '+';
+.win-btn.close:hover {
+  background: #c42b1c;
+  color: #fff;
 }
 
-.traffic:hover .tl::after {
-  opacity: 1;
+.win-btn.close:active {
+  background: #b3271b;
+  color: #fff;
+}
+
+.win-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+
+.win-btn svg {
+  width: 10px;
+  height: 10px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  pointer-events: none;
 }
 
 .titlebar-title {

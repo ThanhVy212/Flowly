@@ -57,15 +57,25 @@
   };
 
   let themePref = $state<ThemePref>(storedTheme());
+  let maximized = $state(false);
 
   const appWindow = isTauri ? getCurrentWindow() : null;
+
+  function syncMaximized() {
+    appWindow
+      ?.isMaximized()
+      .then((value) => {
+        maximized = value;
+      })
+      .catch(() => {});
+  }
 
   function minimizeWindow() {
     appWindow?.minimize().catch(() => {});
   }
 
   function toggleMaximize() {
-    appWindow?.toggleMaximize().catch(() => {});
+    appWindow?.toggleMaximize().then(syncMaximized).catch(() => {});
   }
 
   function closeWindow() {
@@ -100,7 +110,20 @@
       if (themePref === 'auto') applyTheme('auto');
     };
     media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
+    window.addEventListener('resize', syncMaximized);
+    syncMaximized();
+    let unlistenResized: (() => void) | undefined;
+    appWindow
+      ?.onResized(syncMaximized)
+      .then((unlisten) => {
+        unlistenResized = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      media.removeEventListener('change', onChange);
+      window.removeEventListener('resize', syncMaximized);
+      unlistenResized?.();
+    };
   });
 </script>
 
@@ -113,17 +136,48 @@
     data-tauri-drag-region
     ondblclick={toggleMaximize}
   >
-    <div class="traffic">
-      <button class="tl close" aria-label="Đóng" title="Đóng" onclick={closeWindow}></button>
-      <button class="tl min" aria-label="Thu nhỏ" title="Thu nhỏ" onclick={minimizeWindow}></button>
-      <button
-        class="tl max"
-        aria-label="Phóng to / thu nhỏ"
-        title="Phóng to / thu nhỏ"
-        onclick={toggleMaximize}
-      ></button>
-    </div>
     <span class="titlebar-title">Flowly — Quản lý chi tiêu</span>
+    <div
+      class="window-controls"
+      role="group"
+      aria-label="Điều khiển cửa sổ"
+      ondblclick={(event) => event.stopPropagation()}
+    >
+      <button
+        type="button"
+        class="win-btn min"
+        aria-label="Thu nhỏ"
+        title="Thu nhỏ"
+        onclick={minimizeWindow}
+      >
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg>
+      </button>
+      <button
+        type="button"
+        class="win-btn max"
+        aria-label={maximized ? 'Khôi phục' : 'Phóng to'}
+        title={maximized ? 'Khôi phục' : 'Phóng to'}
+        onclick={toggleMaximize}
+      >
+        {#if maximized}
+          <svg viewBox="0 0 10 10" aria-hidden="true">
+            <path d="M3.2 1.2h5.6v5.6" />
+            <rect x="1.2" y="3.2" width="5.6" height="5.6" />
+          </svg>
+        {:else}
+          <svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.2" y="1.2" width="7.6" height="7.6" /></svg>
+        {/if}
+      </button>
+      <button
+        type="button"
+        class="win-btn close"
+        aria-label="Đóng"
+        title="Đóng"
+        onclick={closeWindow}
+      >
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.2 1.2l7.6 7.6M8.8 1.2L1.2 8.8" /></svg>
+      </button>
+    </div>
   </header>
 
   <aside class="sidebar">
