@@ -495,6 +495,8 @@
         unitPriceMinor: item.unitPriceMinor,
         amountMinor: item.amountMinor,
         vatMinor: item.vatMinor,
+        vatRate: item.vatRate,
+        discountMinor: item.discountMinor,
         raw: item.raw
       })),
       fields: detailFields([
@@ -503,6 +505,14 @@
         ['Số hóa đơn', fields.invoiceNumber],
         ['Tổng tiền', fields.totalMinor !== null ? formatMoney(fields.totalMinor, currency) : null],
         ['VAT', fields.vatMinor !== null ? formatMoney(fields.vatMinor, currency) : null],
+        [
+          'Giảm giá / tiết kiệm',
+          fields.discountMinor !== null ? formatMoney(fields.discountMinor, currency) : null
+        ],
+        [
+          'Làm tròn',
+          fields.roundingMinor !== null ? formatMoney(fields.roundingMinor, currency) : null
+        ],
         ['Tiền tệ', currency]
       ]),
       rawText: fields.rawText,

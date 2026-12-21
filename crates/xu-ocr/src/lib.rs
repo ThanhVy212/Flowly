@@ -42,6 +42,11 @@ pub struct ReceiptItem {
     pub amount_minor: Option<i64>,
     /// Per-line VAT when printed separately on the row.
     pub vat_minor: Option<i64>,
+    /// Printed VAT rate of the row, e.g. `8%` (Bách Hóa Xanh style).
+    pub vat_rate: Option<String>,
+    /// Saving on the row when a struck-through list price is printed next to
+    /// the paid price (list price - paid price, times quantity).
+    pub discount_minor: Option<i64>,
     /// Original OCR row, kept even if name/quantity columns were mangled.
     pub raw: String,
 }
@@ -58,6 +63,11 @@ pub struct ReceiptFields {
     pub total_minor: Option<i64>,
     /// VAT already included in `total_minor`, when the receipt prints it.
     pub vat_minor: Option<i64>,
+    /// Receipt-level saving (`Tiết kiệm`, `Giảm giá`, `Chiết khấu`), or the
+    /// sum of the per-line struck-through price savings.
+    pub discount_minor: Option<i64>,
+    /// Cash rounding printed at the till (`Làm tròn`): cash paid - total.
+    pub rounding_minor: Option<i64>,
     /// Expense lines read from the receipt table (name, quantity, unit price,
     /// line total, raw OCR row). Empty when the receipt has no readable table.
     #[serde(default)]
@@ -153,7 +163,18 @@ pub fn parse_receipt_text(text: &str) -> ReceiptFields {
     let total_minor = find_total(&lines, &currency);
     let vat_minor = find_vat(&lines, total_minor, &currency);
     let invoice_number = find_invoice_number(&lines);
-    let items = find_items(&lines, &currency);
+    let mut items = find_items(&lines, &currency);
+    fill_missing_vat_rates(&mut items);
+    let line_discount = items
+        .iter()
+        .filter_map(|item| item.discount_minor)
+        .sum::<i64>();
+    let discount_minor = match find_receipt_discount(&lines, &currency) {
+        Some(explicit) if explicit > line_discount => Some(explicit),
+        _ if line_discount > 0 => Some(line_discount),
+        _ => None,
+    };
+    let rounding_minor = find_rounding(&lines, total_minor, &currency);
 
     if seller.is_none() {
         warnings.push("Không đọc được tên người bán — nhập tay nếu cần.".into());
@@ -171,6 +192,8 @@ pub fn parse_receipt_text(text: &str) -> ReceiptFields {
         invoice_number,
         total_minor,
         vat_minor,
+        discount_minor,
+        rounding_minor,
         items,
         currency,
         raw_text: text.to_string(),
@@ -719,7 +742,7 @@ fn is_item_end(folded: &str) -> bool {
         // row; it is not a receipt-level VAT summary.
         return false;
     }
-    const END_HINTS: [&str; 28] = [
+    const END_HINTS: [&str; 31] = [
         "TONG",
         "TOTAL",
         "THANH TOAN",
@@ -729,6 +752,9 @@ fn is_item_end(folded: &str) -> bool {
         "TIEN THUA",
         "TIEN THOI",
         "THOI LAI",
+        "TIEN MAT",
+        "LAM TRON",
+        "TIET KIEM",
         "KHACH",
         "VAT",
         "THUE",
@@ -831,6 +857,93 @@ fn parse_quantity(raw: &str) -> Option<f64> {
     (value > 0.0 && value <= 10_000.0).then_some(value)
 }
 
+/// True when `index` sits inside an unclosed `(` ... `)`, e.g. the `88` of an
+/// OCR-mangled `(VAT: 88)`. Such a number is never a quantity.
+fn inside_parentheses(text: &str, index: usize) -> bool {
+    let before = &text[..index];
+    before.matches('(').count() > before.matches(')').count()
+}
+
+fn is_small_integer(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 3
+        && raw.chars().all(|ch| ch.is_ascii_digit())
+        && raw.parse::<u32>().is_ok_and(|value| (1..=999).contains(&value))
+}
+
+/// Matches the per-line VAT label printed by Bách Hóa Xanh and similar POS:
+/// `(VAT:8%)`, `(VAT: 8 %)`, and the OCR-mangled `(VA? 88)`.
+fn vat_marker_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\(\s*(?:V\s*A\s*[T?]?|G\s*T\s*G\s*T)\s*[:.;]?\s*(\d{1,2}(?:[.,]\d+)?)\s*%?\s*\)",
+        )
+        .expect("static vat marker regex")
+    })
+}
+
+/// Bare `VAT 8%` rate without parentheses.
+fn bare_vat_rate_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:VAT|GTGT)\s*[:.]?\s*(\d{1,2}(?:[.,]\d+)?)\s*%")
+            .expect("static vat rate regex")
+    })
+}
+
+/// Remove the printed VAT marker from a row and return its rate (`8%`). The
+/// removed span is blanked so its digits cannot be mistaken for a quantity or
+/// a price (the `88` bug on Bách Hóa Xanh rows).
+fn strip_vat_rate(line: &str) -> (String, Option<String>) {
+    let mut rate = None;
+    let mut out = line.to_string();
+    for regex in [vat_marker_re(), bare_vat_rate_re()] {
+        let Some(caps) = regex.captures(&out) else {
+            continue;
+        };
+        let Some(mut value) = caps
+            .get(1)
+            .and_then(|m| m.as_str().replace(',', ".").parse::<f64>().ok())
+        else {
+            continue;
+        };
+        // Windows OCR often reads `8%)` as `88)`: a doubled digit is the rate,
+        // not an 88% VAT rate.
+        if value > 50.0 {
+            let rounded = value.round() as i64;
+            if (11..=99).contains(&rounded) && rounded % 11 == 0 {
+                value = (rounded / 11) as f64;
+            }
+        }
+        if !(1.0..=50.0).contains(&value) {
+            continue;
+        }
+        rate = Some(if value.fract().abs() < f64::EPSILON {
+            format!("{}%", value as i64)
+        } else {
+            format!("{value}%")
+        });
+        let whole = caps.get(0).expect("whole VAT match");
+        out.replace_range(whole.start()..whole.end(), &" ".repeat(whole.as_str().len()));
+    }
+    (out, rate)
+}
+
+fn rate_percent(rate: &str) -> Option<f64> {
+    rate.trim_end_matches('%')
+        .replace(',', ".")
+        .parse::<f64>()
+        .ok()
+        .filter(|value| *value > 0.0)
+}
+
+/// VAT included in `amount` at `rate` percent (receipt prices are VAT-inclusive).
+fn included_vat(amount: i64, rate: &str) -> Option<i64> {
+    let rate = rate_percent(rate)?;
+    Some(((amount as f64) * rate / (100.0 + rate)).round() as i64)
+}
+
 #[derive(Debug)]
 struct ItemToken {
     raw: String,
@@ -841,10 +954,11 @@ struct ItemToken {
 
 fn parse_item_line(line: &str, currency: &str, in_items: bool) -> Option<ReceiptItem> {
     let original = line.trim();
-    if original.is_empty() || original.contains('%') {
+    if original.is_empty() {
         return None;
     }
-    let normalized = normalize_amount_spacing(original);
+    let (without_vat, vat_rate) = strip_vat_rate(original);
+    let normalized = normalize_amount_spacing(&without_vat);
     let token_re = Regex::new(r"-?\d[\d.,]*\d|-?\d").ok()?;
     let range = total_range(currency);
     let mut tokens = Vec::new();
@@ -881,9 +995,55 @@ fn parse_item_line(line: &str, currency: &str, in_items: bool) -> Option<Receipt
 
     let first_money_index = money_indexes[0];
     let first_money_start = tokens[first_money_index].start;
-    let quantity_token = tokens[..first_money_index].iter().rev().find(|token| {
-        !token.is_money && parse_quantity(&token.raw).is_some_and(|quantity| quantity <= 1_000.0)
-    });
+
+    // Bách Hóa Xanh prints the struck-through list price, the paid unit price
+    // and the line total: `1 50.000 40.000 (VAT:8%) 40.000`.
+    let (unit_price_minor, amount_minor, list_price_minor) = match money_count {
+        1 => (None, Some(tokens[money_indexes[0]].value), None),
+        2 => (
+            Some(tokens[money_indexes[0]].value),
+            Some(tokens[money_indexes[1]].value),
+            None,
+        ),
+        _ => {
+            let amount = tokens[money_indexes[money_count - 1]].value;
+            let unit = tokens[money_indexes[money_count - 2]].value;
+            let list = tokens[money_indexes[money_count - 3]].value;
+            (Some(unit), Some(amount), (list > unit).then_some(list))
+        }
+    };
+
+    // Prefer a quantity at the start of the row (`1 40.000 ...`). Only fall
+    // back to the last small number before the first price when the row does
+    // not start with one, and never take a number inside parentheses. A
+    // two-digit "quantity" with no unit price is an OCR artefact (`88` read
+    // from `(VAT:8%)`), so drop it instead of saving a wrong quantity.
+    let quantity_is_consistent = |token: &ItemToken| {
+        let quantity = parse_quantity(&token.raw).unwrap_or(0.0);
+        match (unit_price_minor, amount_minor) {
+            (Some(unit), Some(amount)) if unit > 0 => {
+                ((unit as f64 * quantity).round() as i64 - amount).abs() <= 1
+            }
+            _ => quantity <= 9.0,
+        }
+    };
+    let mut quantity_token = tokens
+        .first()
+        .filter(|token| {
+            !token.is_money && token.start <= 2 && is_small_integer(token.raw.trim())
+        })
+        .filter(|token| quantity_is_consistent(token));
+    if quantity_token.is_none() {
+        quantity_token = tokens[..first_money_index]
+            .iter()
+            .rev()
+            .find(|token| {
+                !token.is_money
+                    && !inside_parentheses(&normalized, token.start)
+                    && parse_quantity(&token.raw).is_some_and(|quantity| quantity <= 1_000.0)
+            })
+            .filter(|token| quantity_is_consistent(token));
+    }
     let name_end = quantity_token
         .map(|token| token.start)
         .unwrap_or(first_money_start);
@@ -891,16 +1051,16 @@ fn parse_item_line(line: &str, currency: &str, in_items: bool) -> Option<Receipt
         matches!(ch, ':' | '|' | '-' | '*' | '.' | ',' | ';') || ch.is_whitespace()
     }));
 
-    if money_count == 1 && name.chars().filter(|ch| ch.is_alphabetic()).count() < 2 {
-        return None;
-    }
-
-    let (unit_price_minor, amount_minor) = if money_count >= 2 {
-        let unit = tokens[money_indexes[money_count - 2]].value;
-        let amount = tokens[money_indexes[money_count - 1]].value;
-        (Some(unit), Some(amount))
-    } else {
-        (None, Some(tokens[money_indexes[0]].value))
+    let quantity_value = quantity_token
+        .and_then(|token| parse_quantity(&token.raw))
+        .unwrap_or(1.0);
+    let discount_minor = list_price_minor.and_then(|list| {
+        let per_unit = list - unit_price_minor?;
+        (per_unit > 0).then(|| (per_unit as f64 * quantity_value).round() as i64)
+    });
+    let vat_minor = match (vat_rate.as_deref(), amount_minor) {
+        (Some(rate), Some(amount)) => included_vat(amount, rate),
+        _ => None,
     };
 
     Some(ReceiptItem {
@@ -908,9 +1068,34 @@ fn parse_item_line(line: &str, currency: &str, in_items: bool) -> Option<Receipt
         quantity: quantity_token.map(|token| token.raw.clone()),
         unit_price_minor,
         amount_minor,
-        vat_minor: None,
+        vat_minor,
+        vat_rate,
+        discount_minor,
         raw: original.to_string(),
     })
+}
+
+/// A line above a price row that is a product name (`kem đánh răng p/s ...`,
+/// `tính 230g`) rather than a header, total, address or quantity row.
+fn looks_like_item_name(folded: &str, line: &str, currency: &str) -> bool {
+    if folded.chars().filter(|ch| ch.is_alphabetic()).count() < 2 {
+        return false;
+    }
+    let range = total_range(currency);
+    if numbers_in_amount_line(line, currency)
+        .into_iter()
+        .any(|value| range.contains(&value.abs()))
+    {
+        return false;
+    }
+    if line.contains(':') && folded.split(':').next().is_some_and(|head| {
+        ["SL", "GIA", "TONG", "NGAY", "SO", "MA", "DC", "DT"]
+            .iter()
+            .any(|label| head.trim() == *label)
+    }) {
+        return false;
+    }
+    true
 }
 
 /// Read expense lines from the items table of a receipt. Summary/footer rows
@@ -918,6 +1103,7 @@ fn parse_item_line(line: &str, currency: &str, in_items: bool) -> Option<Receipt
 fn find_items(lines: &[&str], currency: &str) -> Vec<ReceiptItem> {
     let mut in_items = false;
     let mut items = Vec::new();
+    let mut pending_name: Vec<String> = Vec::new();
     for line in lines {
         let folded = collapse_spaces(&fold(line));
         if folded.is_empty() {
@@ -925,20 +1111,141 @@ fn find_items(lines: &[&str], currency: &str) -> Vec<ReceiptItem> {
         }
         if is_item_header(&folded) {
             in_items = true;
+            pending_name.clear();
             continue;
         }
         if is_item_end(&folded) {
             in_items = false;
+            pending_name.clear();
             continue;
         }
         if is_item_noise(&folded, line) {
+            pending_name.clear();
             continue;
         }
-        if let Some(item) = parse_item_line(line, currency, in_items) {
+        if let Some(mut item) = parse_item_line(line, currency, in_items) {
+            // Product names often sit on the line(s) above the price row.
+            if item.name.chars().filter(|ch| ch.is_alphabetic()).count() < 2
+                && !pending_name.is_empty()
+            {
+                item.name = pending_name.join(" ");
+            }
+            pending_name.clear();
+            // A lone amount with no name is a footer/rounding row, not an item.
+            if item.name.chars().filter(|ch| ch.is_alphabetic()).count() < 2
+                && item.unit_price_minor.is_none()
+            {
+                continue;
+            }
             items.push(item);
+            continue;
+        }
+        if in_items && looks_like_item_name(&folded, line, currency) {
+            let name = collapse_spaces(line.trim().trim_matches(|ch: char| {
+                matches!(ch, '-' | '*' | ':' | '|' | ',') || ch.is_whitespace()
+            }));
+            if !name.is_empty() && pending_name.len() < 3 {
+                pending_name.push(name);
+            }
         }
     }
     items
+}
+
+/// When Windows OCR loses the VAT digits on a few rows (`(VAT:u)`), reuse the
+/// most common printed rate of the same receipt for rows that clearly carry a
+/// VAT marker.
+fn fill_missing_vat_rates(items: &mut [ReceiptItem]) {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for item in items.iter() {
+        let Some(rate) = &item.vat_rate else {
+            continue;
+        };
+        match counts.iter_mut().find(|(known, _)| known == rate) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((rate.clone(), 1)),
+        }
+    }
+    let Some((dominant, _)) = counts.iter().max_by_key(|(_, count)| *count).cloned() else {
+        return;
+    };
+    for item in items.iter_mut() {
+        if item.vat_rate.is_some() || item.vat_minor.is_some() {
+            continue;
+        }
+        let folded = fold(&item.raw);
+        if !(folded.contains("(VAT") || folded.contains("(VA") || folded.contains("(GTGT")) {
+            continue;
+        }
+        let Some(amount) = item.amount_minor else {
+            continue;
+        };
+        item.vat_minor = included_vat(amount, &dominant);
+        item.vat_rate = Some(dominant.clone());
+    }
+}
+
+/// Receipt-level saving printed at the till (`Tiết kiệm`, `Giảm giá`, ...).
+fn find_receipt_discount(lines: &[&str], currency: &str) -> Option<i64> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let regex = RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:TIET\s*KIEM|GIAM\s*GIA|CHIET\s*KHAU|KHUYEN\s*MAI|DISCOUNT|SAVING)[^\d]{0,10}(\d[\d.,]*)",
+        )
+        .expect("static discount regex")
+    });
+    for line in lines {
+        let folded = fold(line);
+        let Some(caps) = regex.captures(&folded) else {
+            continue;
+        };
+        let Some(raw) = caps.get(1) else {
+            continue;
+        };
+        if folded[raw.end()..].starts_with('%') {
+            continue;
+        }
+        let Some(value) = parse_number_for(raw.as_str(), currency) else {
+            continue;
+        };
+        // A bare 1-2 digit value next to the label is a rate, not money.
+        if value > 20 || raw.as_str().contains(['.', ',']) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Cash rounding at the till: `Tiền mặt làm tròn ... 208.000` for a 207.900
+/// total gives `100`.
+fn find_rounding(lines: &[&str], total: Option<i64>, currency: &str) -> Option<i64> {
+    let total = total?;
+    for (index, line) in lines.iter().enumerate() {
+        let folded = fold(line);
+        if !(folded.contains("LAM TRON") || folded.contains("ROUNDING")) {
+            continue;
+        }
+        let mut paid = numbers_in_amount_line(line, currency)
+            .last()
+            .copied()
+            .filter(|paid| (*paid - total).abs() <= 5_000);
+        if paid.is_none() {
+            // The rounded cash amount is often printed on the next line, after
+            // the `Tiết kiệm` amount on the label line.
+            paid = lines
+                .get(index + 1)
+                .filter(|next| looks_like_amount_line(next))
+                .and_then(|next| numbers_in_amount_line(next, currency).last().copied())
+                .filter(|paid| (*paid - total).abs() <= 5_000);
+        }
+        if let Some(paid) = paid {
+            let diff = paid - total;
+            if diff != 0 {
+                return Some(diff);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1209,5 +1516,100 @@ Khach dua 1.128.000
         assert_eq!(fields.items[2].name, "HOANG LUA");
         assert_eq!(fields.items[2].quantity.as_deref(), Some("4"));
         assert_eq!(fields.items[2].amount_minor, Some(996_000));
+    }
+
+    #[test]
+    fn reads_bach_hoa_xanh_names_vat_rates_and_savings() {
+        let text = "\
+PHIẾU THANH TOÁN BÁCH HÓA XANH
+số CT: OV201864612656949
+19/12/2026 12:22 - NV:238198
+SL Giá bán(VAT) Thành tiền
+kem đánh răng p/s trắng răng than hoạt
+tính 230g
+1 50.000 40.000 (VAT:8%) 40.000
+hành lá - ngò rí gói 100gr
+1 8.900 (VAT:5%) 8.900
+xúc xích superwao xông khói ponnie bịch
+450g (cb)
+1 75.000 46.500 (VAT:8%) 46.500
+mì trộn miliket hương vị carbonara gói
+117g
+1 14.200 (VAT:8%) 14.200
+bánh magic cracker kem phô mai 108gx24
+1 13.700 (VAT:8%) 13.700
+mì 3 miền gold bò rau thơm 75g*30
+2 5.300 (VAT:8%) 10.600
+mì omachi diamond bắp bò hầm đùa chua
+gói 121g/125g
+1 14.000 (VAT:8%) 14.000
+mì goreng iga penyet xào khô vị sườn
+gói 80gr
+2 6.000 (VAT:8%) 12.000
+mì goreng xào khô vị đặc biệt gói 85gr
+2 6.000 (VAT:8%) 12.000
+mì trứng safoco sợi lớn gói 500gx20
+1 36.000 (VAT:8%) 36.000
+Tổng tiền:
+207.900
+Tiền mặt làm tròn (Tiết kiệm: 38.500đ)
+208.000
+";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.total_minor, Some(207_900));
+        assert_eq!(fields.items.len(), 10, "{:?}", fields.items);
+        assert_eq!(fields.discount_minor, Some(38_500));
+        assert_eq!(fields.rounding_minor, Some(100));
+
+        let first = &fields.items[0];
+        assert_eq!(
+            first.name,
+            "kem đánh răng p/s trắng răng than hoạt tính 230g"
+        );
+        assert_eq!(first.quantity.as_deref(), Some("1"));
+        assert_eq!(first.unit_price_minor, Some(40_000));
+        assert_eq!(first.amount_minor, Some(40_000));
+        assert_eq!(first.vat_rate.as_deref(), Some("8%"));
+        assert_eq!(first.vat_minor, Some(2_963));
+        assert_eq!(first.discount_minor, Some(10_000));
+
+        let second = &fields.items[1];
+        assert_eq!(second.name, "hành lá - ngò rí gói 100gr");
+        assert_eq!(second.vat_rate.as_deref(), Some("5%"));
+        assert_eq!(second.vat_minor, Some(424));
+
+        let third = &fields.items[2];
+        assert_eq!(
+            third.name,
+            "xúc xích superwao xông khói ponnie bịch 450g (cb)"
+        );
+        assert_eq!(third.quantity.as_deref(), Some("1"));
+        assert_eq!(third.amount_minor, Some(46_500));
+        assert_eq!(third.discount_minor, Some(28_500));
+
+        assert_eq!(fields.items[5].quantity.as_deref(), Some("2"));
+        assert_eq!(fields.items[5].amount_minor, Some(10_600));
+        assert_eq!(fields.items[9].name, "mì trứng safoco sợi lớn gói 500gx20");
+    }
+
+    #[test]
+    fn mangled_vat_marker_is_not_a_quantity() {
+        let text = "\
+HOA DON BAN HANG
+SL Gia ban(VAT) Thanh tien
+kem danh rang p/s trang rang
+1 14 (VA? 88) 46.500
+hanh la ngo ri
+1 8.900 (VAT:5%) 8.900
+Tong: 55.400
+";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.items.len(), 2, "{:?}", fields.items);
+        let first = &fields.items[0];
+        assert_eq!(first.name, "kem danh rang p/s trang rang");
+        assert_eq!(first.quantity.as_deref(), Some("1"), "{:?}", first);
+        assert_eq!(first.amount_minor, Some(46_500));
+        assert_eq!(first.vat_rate.as_deref(), Some("8%"));
+        assert_eq!(fields.items[1].vat_rate.as_deref(), Some("5%"));
     }
 }

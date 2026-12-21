@@ -30,7 +30,8 @@
   let kindLabel = $derived(
     (details?.kind && kindLabels[details.kind]) || 'Chi tiết giao dịch'
   );
-  let hasItemVat = $derived(items.some((item) => item.vatMinor != null));
+  let hasItemVat = $derived(items.some((item) => item.vatMinor != null || item.vatRate));
+  let hasItemDiscount = $derived(items.some((item) => item.discountMinor != null));
   let summaryText = $derived(
     [
       kindLabel,
@@ -65,6 +66,7 @@
               <th class="num">SL</th>
               <th class="num">Đơn giá</th>
               {#if hasItemVat}<th class="num">VAT</th>{/if}
+              {#if hasItemDiscount}<th class="num">Giảm giá</th>{/if}
               <th class="num">Thành tiền</th>
             </tr>
           </thead>
@@ -85,7 +87,14 @@
                 </td>
                 {#if hasItemVat}
                   <td class="num">
-                    {item.vatMinor != null ? formatMoney(item.vatMinor, currency) : '—'}
+                    {#if item.vatRate || item.vatMinor != null}
+                      {#if item.vatRate}{item.vatRate}{/if}{#if item.vatRate && item.vatMinor != null} · {/if}{#if item.vatMinor != null}{formatMoney(item.vatMinor, currency)}{/if}
+                    {:else}—{/if}
+                  </td>
+                {/if}
+                {#if hasItemDiscount}
+                  <td class="num">
+                    {item.discountMinor != null ? formatMoney(item.discountMinor, currency) : '—'}
                   </td>
                 {/if}
                 <td class="num">

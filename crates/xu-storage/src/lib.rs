@@ -447,6 +447,8 @@ mod tests {
                 unit_price_minor: Some(20_000),
                 amount_minor: Some(40_000),
                 vat_minor: Some(3_636),
+                vat_rate: Some("10%".into()),
+                discount_minor: Some(5_000),
                 raw: Some("Cà phê sữa 2 20.000 40.000".into()),
             }],
             fields: vec![DetailField {

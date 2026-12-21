@@ -174,6 +174,13 @@ pub struct DetailItem {
     /// VAT on this line when the receipt prints it separately.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vat_minor: Option<i64>,
+    /// Printed VAT rate of this line, e.g. `8%` (Bách Hóa Xanh style).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vat_rate: Option<String>,
+    /// Saving on this line when the receipt prints a struck-through list price
+    /// next to the paid price (list price - paid price, times quantity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount_minor: Option<i64>,
     /// Extra note, e.g. the raw OCR row this item came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,

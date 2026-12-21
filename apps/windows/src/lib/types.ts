@@ -42,6 +42,10 @@ export interface DetailItem {
   unitPriceMinor?: number | null;
   amountMinor?: number | null;
   vatMinor?: number | null;
+  /** Printed VAT rate of the line, e.g. "8%". */
+  vatRate?: string | null;
+  /** Saving from a struck-through list price, in minor units. */
+  discountMinor?: number | null;
   raw?: string | null;
 }
 
@@ -255,6 +259,8 @@ export interface ReceiptItemDto {
   unitPriceMinor: number | null;
   amountMinor: number | null;
   vatMinor: number | null;
+  vatRate: string | null;
+  discountMinor: number | null;
   raw: string;
 }
 
@@ -264,6 +270,8 @@ export interface ReceiptFieldsDto {
   invoiceNumber: string | null;
   totalMinor: number | null;
   vatMinor: number | null;
+  discountMinor: number | null;
+  roundingMinor: number | null;
   items: ReceiptItemDto[];
   currency: string;
   rawText: string;
