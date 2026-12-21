@@ -155,6 +155,69 @@ impl std::str::FromStr for Channel {
     }
 }
 
+/// One expense line read from a receipt (name, quantity, unit price, line total).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailItem {
+    /// Item / product name as printed (may be empty when OCR lost it).
+    #[serde(default)]
+    pub name: String,
+    /// Printed quantity, kept as text because it can be `0.87` kg or `2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantity: Option<String>,
+    /// Unit price in the transaction currency's minor units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_price_minor: Option<i64>,
+    /// Line total in the transaction currency's minor units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_minor: Option<i64>,
+    /// VAT on this line when the receipt prints it separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vat_minor: Option<i64>,
+    /// Extra note, e.g. the raw OCR row this item came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
+}
+
+/// A labelled value captured from a receipt, bank notification or statement
+/// row (for statements this keeps every column of the original row).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailField {
+    pub label: String,
+    pub value: String,
+}
+
+/// Structured detail logged alongside a transaction. Serialized into
+/// `transactions.details_json` (schema v4).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionDetails {
+    /// `receipt`, `notification`, `statement`, `message`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<DetailItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<DetailField>,
+    /// Full original text/content (OCR output, pasted notification, raw row).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_text: Option<String>,
+    /// Origin label, e.g. OCR engine language, bank/profile or file name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl TransactionDetails {
+    pub fn is_empty(&self) -> bool {
+        self.kind.is_none()
+            && self.items.is_empty()
+            && self.fields.is_empty()
+            && self.raw_text.as_deref().is_none_or(str::is_empty)
+            && self.source.is_none()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transaction {
     pub id: Uuid,
@@ -182,6 +245,9 @@ pub struct Transaction {
     pub category_id: Option<Uuid>,
     pub merchant_id: Option<Uuid>,
     pub note: Option<String>,
+    /// JSON-encoded [`TransactionDetails`] (schema v4). `None` for old/manual rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details_json: Option<String>,
     pub status: Status,
     pub source: Source,
     pub sources_json: String,
@@ -202,6 +268,13 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    /// Parses `details_json` into structured details, ignoring malformed JSON.
+    pub fn details(&self) -> Option<TransactionDetails> {
+        self.details_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+    }
+
     pub fn money(&self) -> Result<Money> {
         Ok(Money::new(
             self.amount_minor,
@@ -274,6 +347,7 @@ mod tests {
             category_id: None,
             merchant_id: None,
             note: None,
+            details_json: None,
             status: Status::Pending,
             source: Source::Manual,
             sources_json: "[]".into(),

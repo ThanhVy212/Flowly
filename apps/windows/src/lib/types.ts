@@ -36,6 +36,30 @@ export interface CheckpointDriftDto {
   gaps: StatementGapDto[];
 }
 
+export interface DetailItem {
+  name: string;
+  quantity?: string | null;
+  unitPriceMinor?: number | null;
+  amountMinor?: number | null;
+  vatMinor?: number | null;
+  raw?: string | null;
+}
+
+export interface DetailField {
+  label: string;
+  value: string;
+}
+
+/** Structured details saved with a transaction: receipt lines, notification
+ * fields or original statement columns, plus the raw text they came from. */
+export interface TransactionDetails {
+  kind?: string | null;
+  items?: DetailItem[];
+  fields?: DetailField[];
+  rawText?: string | null;
+  source?: string | null;
+}
+
 export interface TxnDto {
   id: string;
   accountId: string;
@@ -47,6 +71,7 @@ export interface TxnDto {
   fxRateDen: number | null;
   occurredDate: string;
   note: string | null;
+  details?: TransactionDetails | null;
   status: string;
   category: string | null;
   scope: 'personal' | 'business' | null;
@@ -128,6 +153,7 @@ export interface BusinessRowDto {
   id: string;
   occurredDate: string;
   note: string | null;
+  details?: TransactionDetails | null;
   categoryName: string | null;
   accountName: string;
   businessParty: string | null;
@@ -177,6 +203,7 @@ export interface PreviewRowDto {
   occurredDate: string;
   amountMinor: number;
   description: string;
+  fields?: DetailField[];
 }
 
 export interface RowErrorDto {
@@ -222,12 +249,22 @@ export interface ImportReportDto {
   rowErrors: RowErrorDto[];
 }
 
+export interface ReceiptItemDto {
+  name: string;
+  quantity: string | null;
+  unitPriceMinor: number | null;
+  amountMinor: number | null;
+  vatMinor: number | null;
+  raw: string;
+}
+
 export interface ReceiptFieldsDto {
   seller: string | null;
   date: string | null;
   invoiceNumber: string | null;
   totalMinor: number | null;
   vatMinor: number | null;
+  items: ReceiptItemDto[];
   currency: string;
   rawText: string;
   engineLanguage: string | null;
@@ -259,6 +296,8 @@ export interface ParsedNotificationDto {
   note: string;
   balanceAfterMinor: number | null;
   direction: 'in' | 'out';
+  /** Full original pasted message (never truncated). */
+  rawText: string;
   warnings: string[];
 }
 

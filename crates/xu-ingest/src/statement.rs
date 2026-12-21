@@ -182,6 +182,9 @@ pub struct StatementRow {
     pub reference: Option<String>,
     pub balance_after_minor: Option<i64>,
     pub fingerprint: String,
+    /// Every non-empty cell of the original row with its column header, so
+    /// the saved transaction logs all statement columns (not only the note).
+    pub fields: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -539,6 +542,7 @@ fn parse_record(
         reference,
         balance_after_minor,
         fingerprint,
+        fields: headers.fields(record),
     }))
 }
 
@@ -652,16 +656,39 @@ fn hex(bytes: &[u8]) -> String {
 
 struct HeaderIndex {
     columns: Vec<String>,
+    display: Vec<String>,
 }
 
 impl HeaderIndex {
     fn new(headers: &[String]) -> Self {
-        Self {
-            columns: headers
-                .iter()
-                .map(|h| h.trim().trim_start_matches('\u{feff}').to_lowercase())
-                .collect(),
-        }
+        let display: Vec<String> = headers
+            .iter()
+            .map(|h| h.trim().trim_start_matches('\u{feff}').to_string())
+            .collect();
+        let columns = display.iter().map(|h| h.to_lowercase()).collect();
+        Self { columns, display }
+    }
+
+    fn fields(&self, record: &[String]) -> Vec<(String, String)> {
+        let width = self.columns.len().max(record.len());
+        (0..width)
+            .filter_map(|index| {
+                let value = record.get(index).map(|s| s.trim()).unwrap_or("");
+                if value.is_empty() {
+                    return None;
+                }
+                let header = self
+                    .display
+                    .get(index)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let label = match header {
+                    Some(header) => header.to_string(),
+                    None => format!("Cột {}", index + 1),
+                };
+                Some((label, value.to_string()))
+            })
+            .collect()
     }
 
     fn contains(&self, name: &str) -> bool {

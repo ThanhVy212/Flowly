@@ -22,7 +22,7 @@ use xu_categorize::{RuleInput, build_default_rules, matching_rule};
 use xu_domain::account::AccountType;
 use xu_domain::money::{Currency, parse_rate_fraction};
 use xu_domain::timeutil::{date_to_string, now_local_date_string, parse_date};
-use xu_domain::transaction::{ExpenseScope, Status};
+use xu_domain::transaction::{DetailField, ExpenseScope, Status, TransactionDetails};
 use xu_ingest::amount::parse_amount_minor;
 use xu_ingest::notification::parse_notification as parse_bank_notification;
 use xu_ingest::service::Ingestor;
@@ -211,6 +211,8 @@ struct TxnDto {
     fx_rate_den: Option<i64>,
     occurred_date: String,
     note: Option<String>,
+    /// Structured details logged from receipt / notification / statement.
+    details: Option<TransactionDetails>,
     status: String,
     category: Option<String>,
     scope: Option<String>,
@@ -323,6 +325,7 @@ struct BusinessRowDto {
     id: String,
     occurred_date: String,
     note: Option<String>,
+    details: Option<TransactionDetails>,
     category_name: Option<String>,
     account_name: String,
     business_party: Option<String>,
@@ -367,6 +370,8 @@ struct PreviewRowDto {
     occurred_date: String,
     amount_minor: i64,
     description: String,
+    /// Every non-empty original statement cell with its column header.
+    fields: Vec<DetailField>,
 }
 
 #[derive(Serialize)]
@@ -497,6 +502,7 @@ fn txn_dtos(
             fx_rate_den: txn.fx_rate_den,
             occurred_date: txn.occurred_date.clone(),
             note: txn.note.clone(),
+            details: txn.details(),
             status: txn.status.as_str().to_string(),
             category: txn.category_id.and_then(|id| categories.get(&id).cloned()),
             scope: txn.scope.map(|scope| scope.as_str().to_string()),
@@ -722,6 +728,7 @@ fn add_transaction(
     confirm: bool,
     currency: Option<String>,
     fx_rate: Option<String>,
+    details: Option<TransactionDetails>,
 ) -> std::result::Result<TxnDto, String> {
     with_db(&state, |db, ledger, _| {
         let account_id = parse_uuid(&account_id)?;
@@ -804,6 +811,9 @@ fn add_transaction(
         }
         if reimbursable {
             new = new.reimbursable(true);
+        }
+        if let Some(details) = details.filter(|details| !details.is_empty()) {
+            new = new.details(details);
         }
         let txn = db.create_transaction(ledger.id, new)?;
         Ok(txn_dtos(db, ledger.id, &[txn])?.remove(0))
@@ -1003,6 +1013,7 @@ fn business_report_dto(db: &Db, ledger_id: Uuid, month: Option<&str>) -> Result<
                 id: row.id.to_string(),
                 occurred_date: row.occurred_date,
                 note: row.note,
+                details: row.details,
                 category_name: row.category_name,
                 account_name: row.account_name,
                 business_party: row.business_party,
@@ -1209,6 +1220,14 @@ fn import_preview(
                     occurred_date: row.occurred_date.clone(),
                     amount_minor: row.amount_minor,
                     description: row.description.clone(),
+                    fields: row
+                        .fields
+                        .iter()
+                        .map(|(label, value)| DetailField {
+                            label: label.clone(),
+                            value: value.clone(),
+                        })
+                        .collect(),
                 })
                 .collect(),
             errors: read

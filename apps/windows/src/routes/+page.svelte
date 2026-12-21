@@ -10,6 +10,7 @@
     monthRange
   } from '$lib/backend';
   import DateField from '$lib/DateField.svelte';
+  import TxnDetails from '$lib/TxnDetails.svelte';
   import {
     accountTypeLabel,
     formatDate,
@@ -490,6 +491,7 @@
                   <span class="badge scope-business" style="margin-left:6px">DN</span>
                 {/if}
                 {#if txn.category}<div class="muted" style="font-size:12px">{txn.category}</div>{/if}
+                <TxnDetails details={txn.details} currency={txn.currency} />
               </td>
               <td class="muted">{txn.accountName}</td>
               <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>

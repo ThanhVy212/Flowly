@@ -8,6 +8,7 @@
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use uuid::Uuid;
+use xu_domain::transaction::TransactionDetails;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AnalyticsError {
@@ -125,6 +126,9 @@ pub struct BusinessExpenseRow {
     pub id: Uuid,
     pub occurred_date: String,
     pub note: Option<String>,
+    /// Structured details logged from receipts / notifications / statements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<TransactionDetails>,
     pub category_name: Option<String>,
     pub account_name: String,
     pub business_party: Option<String>,
@@ -529,7 +533,7 @@ pub fn business_report(
         "SELECT t.id, t.occurred_date, t.note, c.name, a.name,
                 t.business_party, t.invoice_number, COALESCE(t.vat_minor, 0),
                 t.amount_minor, t.currency, COALESCE(t.base_amount_minor, t.amount_minor),
-                t.fx_rate_num, t.fx_rate_den, t.reimbursable, t.reported_at
+                t.fx_rate_num, t.fx_rate_den, t.reimbursable, t.reported_at, t.details_json
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN categories c ON c.id = t.category_id
@@ -558,6 +562,7 @@ pub fn business_report(
                 row.get::<_, Option<i64>>(12)?,
                 row.get::<_, i64>(13)? != 0,
                 row.get::<_, Option<String>>(14)?,
+                row.get::<_, Option<String>>(15)?,
             ))
         })?;
         for row in mapped {
@@ -577,7 +582,11 @@ pub fn business_report(
                 fx_rate_den,
                 reimbursable,
                 reported_at,
+                details_json,
             ) = row?;
+            let details = details_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<TransactionDetails>(raw).ok());
             let vat_base_minor = if currency == "VND" {
                 vat_minor
             } else {
@@ -595,6 +604,7 @@ pub fn business_report(
                 id,
                 occurred_date,
                 note,
+                details,
                 category_name,
                 account_name,
                 business_party,

@@ -8,6 +8,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../../../docs/schema.sql")),
     (2, include_str!("../../../docs/schema-v2.sql")),
     (3, include_str!("../../../docs/schema-v3.sql")),
+    (4, include_str!("../../../docs/schema-v4.sql")),
 ];
 
 pub fn apply(conn: &Connection) -> Result<()> {

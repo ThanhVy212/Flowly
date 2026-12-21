@@ -13,6 +13,7 @@
     readReceipt
   } from '$lib/backend';
   import DateField from '$lib/DateField.svelte';
+  import TxnDetails from '$lib/TxnDetails.svelte';
   import {
     convertToVnd,
     currencyExponent,
@@ -25,7 +26,16 @@
     todayIso
   } from '$lib/format';
   import { app, message } from '$lib/state.svelte';
-  import type { AccountDto, CategoryDto, NotificationBatchItemDto, TxnDto } from '$lib/types';
+  import type {
+    AccountDto,
+    CategoryDto,
+    DetailField,
+    NotificationBatchItemDto,
+    ParsedNotificationDto,
+    ReceiptFieldsDto,
+    TransactionDetails,
+    TxnDto
+  } from '$lib/types';
 
   type ScopeValue = '' | 'personal' | 'business';
 
@@ -54,6 +64,10 @@
   let ocrWarnings = $state<string[]>([]);
   let ocrText = $state<string | null>(null);
   let ocrLanguage = $state<string | null>(null);
+  /** Structured content of the scanned receipt / pasted notification that will
+   * be saved with the next transaction (kept even if the user edits fields). */
+  let attachedDetails = $state<TransactionDetails | null>(null);
+  let attachedCurrency = $state('VND');
   let pasteText = $state('');
   let pasteBusy = $state(false);
   let pasteWarnings = $state<string[]>([]);
@@ -82,6 +96,8 @@
     vat: string;
     reimbursable: boolean;
     status: 'pending' | 'confirmed';
+    attachedDetails: TransactionDetails | null;
+    attachedCurrency: string;
   };
 
   function allowedCurrencies(account?: AccountDto): string[] {
@@ -292,7 +308,9 @@
         invoiceNumber,
         vat,
         reimbursable,
-        status
+        status,
+        attachedDetails,
+        attachedCurrency
       };
       const txn = await addTransaction({
         accountId,
@@ -307,7 +325,8 @@
         reimbursable: scope === 'business' ? reimbursable : undefined,
         confirm: status === 'confirmed',
         currency: txnCurrency,
-        fxRate: txnCurrency === 'VND' ? undefined : fxRate.trim()
+        fxRate: txnCurrency === 'VND' ? undefined : fxRate.trim(),
+        details: attachedDetails ?? undefined
       });
       const tags = [
         txn.status === 'pending' ? 'chờ duyệt' : 'đã duyệt',
@@ -336,6 +355,8 @@
       ocrWarnings = [];
       ocrText = null;
       ocrLanguage = null;
+      attachedDetails = null;
+      attachedCurrency = 'VND';
       pasteWarnings = [];
     } catch (err) {
       error = message(err);
@@ -368,6 +389,8 @@
       vat = s.vat;
       reimbursable = s.reimbursable;
       status = s.status;
+      attachedDetails = s.attachedDetails;
+      attachedCurrency = s.attachedCurrency;
       lastSaved = null;
       clearDuplicateHint();
       clearOcrState();
@@ -449,6 +472,65 @@
     }
   }
 
+  function detailFields(
+    entries: Array<[string, string | null | undefined]>
+  ): DetailField[] {
+    const out: DetailField[] = [];
+    for (const [label, value] of entries) {
+      const text = value?.trim();
+      if (text) out.push({ label, value: text });
+    }
+    return out;
+  }
+
+  /** Structured receipt content saved with the transaction: every expense line
+   * plus seller/invoice/total fields and the full OCR text. */
+  function receiptDetails(fields: ReceiptFieldsDto): TransactionDetails {
+    const currency = fields.currency || 'VND';
+    return {
+      kind: 'receipt',
+      items: (fields.items ?? []).map((item) => ({
+        name: item.name,
+        quantity: item.quantity,
+        unitPriceMinor: item.unitPriceMinor,
+        amountMinor: item.amountMinor,
+        vatMinor: item.vatMinor,
+        raw: item.raw
+      })),
+      fields: detailFields([
+        ['Cửa hàng', fields.seller],
+        ['Ngày', fields.date ? formatDate(fields.date) : null],
+        ['Số hóa đơn', fields.invoiceNumber],
+        ['Tổng tiền', fields.totalMinor !== null ? formatMoney(fields.totalMinor, currency) : null],
+        ['VAT', fields.vatMinor !== null ? formatMoney(fields.vatMinor, currency) : null],
+        ['Tiền tệ', currency]
+      ]),
+      rawText: fields.rawText,
+      source: fields.engineLanguage ? `OCR ${fields.engineLanguage}` : 'OCR hóa đơn'
+    };
+  }
+
+  /** Structured content of a pasted bank/wallet notification: parsed fields
+   * plus the full original message (never only the parsed total). */
+  function notificationDetails(parsed: ParsedNotificationDto): TransactionDetails {
+    return {
+      kind: 'notification',
+      fields: detailFields([
+        ['Số tiền', formatMoney(parsed.amountMinor, 'VND')],
+        ['Ngày giao dịch', parsed.occurredDate ? formatDate(parsed.occurredDate) : null],
+        ['Tài khoản', parsed.last4 ? `…${parsed.last4}` : null],
+        ['Nội dung', parsed.note],
+        [
+          'Số dư sau giao dịch',
+          parsed.balanceAfterMinor !== null ? formatMoney(parsed.balanceAfterMinor, 'VND') : null
+        ],
+        ['Loại', parsed.direction === 'out' ? 'Chi (ghi nợ)' : 'Thu (ghi có)']
+      ]),
+      rawText: parsed.rawText || '',
+      source: 'Tin nhắn ngân hàng'
+    };
+  }
+
   async function scanReceipt() {
     error = null;
     notice = null;
@@ -463,7 +545,11 @@
       if (!file) return;
       ocrBusy = true;
       clearOcrState();
+      attachedDetails = null;
+      attachedCurrency = 'VND';
       const fields = await readReceipt(file);
+      attachedDetails = receiptDetails(fields);
+      attachedCurrency = fields.currency || 'VND';
       if (fields.seller) {
         note = fields.seller;
         if (scope === 'business') businessParty = fields.seller;
@@ -500,6 +586,8 @@
       }
     } catch (err) {
       clearOcrState();
+      attachedDetails = null;
+      attachedCurrency = 'VND';
       error = message(err);
     } finally {
       ocrBusy = false;
@@ -518,6 +606,8 @@
     batchSelected = [];
     batchDuplicates = [];
     pasteWarnings = [];
+    attachedDetails = null;
+    attachedCurrency = 'VND';
     if (!isTauri) {
       error = 'Chế độ xem trước: phân tích tin nhắn cần app Tauri.';
       return;
@@ -544,6 +634,7 @@
         amount = vnd(parsed.amountMinor);
         if (parsed.occurredDate) date = parsed.occurredDate;
         if (parsed.note) note = parsed.note;
+        attachedDetails = notificationDetails(parsed);
         pasteWarnings = parsed.warnings;
         notice = 'Đã phân tích tin nhắn — kiểm tra lại số tiền, ngày và tài khoản trước khi lưu.';
         return;
@@ -637,7 +728,8 @@
             amount: String(parsed.amountMinor),
             date: parsed.occurredDate ?? todayIso(),
             note: parsed.note || undefined,
-            confirm: false
+            confirm: false,
+            details: notificationDetails(parsed)
           });
           inserted += 1;
         } catch (err) {
@@ -1025,6 +1117,22 @@
       </div>
     </form>
 
+    {#if attachedDetails}
+      <div class="attached-details">
+        <div class="hint-line">
+          {attachedDetails.kind === 'receipt'
+            ? 'Nội dung hóa đơn sẽ lưu kèm giao dịch:'
+            : 'Nội dung tin nhắn sẽ lưu kèm giao dịch:'}
+        </div>
+        <TxnDetails
+          details={attachedDetails}
+          currency={attachedCurrency}
+          open
+          showRaw={false}
+        />
+      </div>
+    {/if}
+
     {#if duplicateHint}
       <div class="ocr-warnings">
         <div>• {duplicateHint}</div>
@@ -1180,6 +1288,9 @@
     font: inherit;
     text-decoration: underline;
     cursor: pointer;
+  }
+  .attached-details {
+    margin-top: 0.85rem;
   }
   .undo-row {
     margin-top: 0.85rem;

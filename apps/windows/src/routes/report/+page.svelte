@@ -7,6 +7,7 @@
     isTauri,
     pickSavePath
   } from '$lib/backend';
+  import TxnDetails from '$lib/TxnDetails.svelte';
   import { formatDual, formatMoney, todayIso } from '$lib/format';
   import { message } from '$lib/state.svelte';
   import type { BusinessReportDto, MonthlyScopePointDto, YearComparisonDto } from '$lib/types';
@@ -392,7 +393,10 @@
         {#each business.rows as row (row.id)}
           <tr>
             <td class="muted nowrap">{row.occurredDate.slice(8)}/{row.occurredDate.slice(5, 7)}</td>
-            <td>{row.note || '(không ghi chú)'}</td>
+            <td>
+              {row.note || '(không ghi chú)'}
+              <TxnDetails details={row.details} currency={row.currency} />
+            </td>
             <td class="muted">{row.categoryName ?? '—'}</td>
             <td>{row.businessParty ?? '—'}</td>
             <td class="muted">{row.invoiceNumber ?? '—'}</td>

@@ -9,7 +9,7 @@ use xu_domain::dedup::{
 };
 use xu_domain::money::Currency;
 use xu_domain::timeutil::{now_utc, parse_datetime};
-use xu_domain::transaction::{Source, Status, Transaction};
+use xu_domain::transaction::{DetailField, Source, Status, Transaction, TransactionDetails};
 
 use xu_storage::{
     Db, InsertOutcome, NewRawEvent, NewTransaction, ParseState, ParseStatus, StorageError,
@@ -78,6 +78,12 @@ impl<'a> Ingestor<'a> {
             .parse::<Source>()
             .map_err(|e| IngestError::Template(format!("unknown source: {e}")))?;
 
+        let message_details = TransactionDetails {
+            kind: Some("message".into()),
+            raw_text: Some(payload.to_string()),
+            source: sender.clone().or_else(|| Some(template.id().to_string())),
+            ..Default::default()
+        };
         let raw = NewRawEvent {
             ledger_id,
             source: source.as_str().to_string(),
@@ -135,6 +141,7 @@ impl<'a> Ingestor<'a> {
             .occurred_at(parsed.occurred_at.clone())
             .occurred_date(parsed.occurred_date.clone())
             .raw_event(raw_event_id)
+            .details(message_details)
             .source(source)
             .status(if auto_confirm {
                 Status::Confirmed
@@ -225,12 +232,17 @@ impl<'a> Ingestor<'a> {
         currency: &Currency,
         auto_confirm: bool,
     ) -> Result<ImportSummary> {
-        let bytes = std::fs::read(path)?;
+        let path_ref = path.as_ref();
+        let bytes = std::fs::read(path_ref)?;
+        let file_name = path_ref
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string);
         self.import_statement_bytes(
             ledger_id,
             account_id,
             bytes.as_slice(),
-            None,
+            file_name,
             profile,
             currency,
             auto_confirm,
@@ -250,6 +262,9 @@ impl<'a> Ingestor<'a> {
     ) -> Result<ImportSummary> {
         let read = read_statement(bytes, profile, currency, account_id)?;
         let mut row_errors = read.errors;
+        let statement_source = file_name
+            .clone()
+            .unwrap_or_else(|| format!("sao kê {}", profile.bank.trim()));
 
         let batch_id = self.db.create_import_batch(
             ledger_id,
@@ -274,6 +289,26 @@ impl<'a> Ingestor<'a> {
                 skipped += 1;
                 continue;
             }
+            let row_details = TransactionDetails {
+                kind: Some("statement".into()),
+                fields: row
+                    .fields
+                    .iter()
+                    .map(|(label, value)| DetailField {
+                        label: label.clone(),
+                        value: value.clone(),
+                    })
+                    .collect(),
+                raw_text: Some(
+                    row.fields
+                        .iter()
+                        .map(|(label, value)| format!("{label}: {value}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                source: Some(statement_source.clone()),
+                ..Default::default()
+            };
             let mut new_txn = NewTransaction::new(account_id, row.amount_minor)
                 .occurred_at(row.occurred_at.clone())
                 .occurred_date(row.occurred_date.clone())
@@ -283,6 +318,7 @@ impl<'a> Ingestor<'a> {
                 } else {
                     Status::Pending
                 })
+                .details(row_details)
                 .import_batch(batch_id)
                 .import_fingerprint(row.fingerprint.clone())
                 .channel(
@@ -437,6 +473,12 @@ regex = '''So tien:\s*(?P<amount>[\d.,]+) VND.*?Luc:\s*(?P<occurred_at>\d{2}/\d{
         assert_eq!(txn.status, Status::Pending);
         assert_eq!(txn.amount_minor, -45_000);
         assert_eq!(txn.source, Source::Email);
+        let details = txn.details().expect("message details");
+        assert_eq!(details.kind.as_deref(), Some("message"));
+        assert!(details
+            .raw_text
+            .as_deref()
+            .is_some_and(|raw| raw.contains("GRAB* RIDE")));
     }
 
     #[test]
@@ -515,6 +557,28 @@ regex = '''So tien:\s*(?P<amount>[\d.,]+) VND.*?Luc:\s*(?P<occurred_at>\d{2}/\d{
             .unwrap();
         assert_eq!(first.inserted, 2);
         assert_eq!(first.failed, 0);
+        let imported = db.query_transactions(ledger, &Default::default()).unwrap();
+        let grab = imported
+            .iter()
+            .find(|txn| txn.note.as_deref() == Some("GRAB"))
+            .expect("GRAB row");
+        let details = grab.details().expect("statement details");
+        assert_eq!(details.kind.as_deref(), Some("statement"));
+        assert_eq!(details.source.as_deref(), Some("acb.csv"));
+        let labels: Vec<&str> = details
+            .fields
+            .iter()
+            .map(|field| field.label.as_str())
+            .collect();
+        assert!(labels.contains(&"date"), "{labels:?}");
+        assert!(labels.contains(&"desc"), "{labels:?}");
+        assert!(labels.contains(&"amount"), "{labels:?}");
+        assert!(labels.contains(&"balance"), "{labels:?}");
+        assert!(labels.contains(&"ref"), "{labels:?}");
+        assert!(details
+            .raw_text
+            .as_deref()
+            .is_some_and(|raw| raw.contains("GRAB") && raw.contains("FT1")));
 
         let second = ingestor
             .import_statement_bytes(

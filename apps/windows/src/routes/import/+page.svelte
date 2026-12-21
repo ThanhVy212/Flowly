@@ -11,6 +11,7 @@
     saveStatementProfile,
     statementHead
   } from '$lib/backend';
+  import TxnDetails from '$lib/TxnDetails.svelte';
   import { formatDate, formatMoney, todayIso } from '$lib/format';
   import { app, message } from '$lib/state.svelte';
   import type {
@@ -744,6 +745,7 @@
             <th>Dòng</th>
             <th>Ngày</th>
             <th>Diễn giải</th>
+            <th>Cột gốc trong sao kê</th>
             <th class="num">Số tiền</th>
           </tr>
         </thead>
@@ -753,6 +755,12 @@
               <td class="muted">{row.line}</td>
               <td>{formatDate(row.occurredDate)}</td>
               <td>{row.description}</td>
+              <td>
+                <TxnDetails
+                  details={{ kind: 'statement', fields: row.fields ?? [] }}
+                  currency={currentCurrency}
+                />
+              </td>
               <td class="num" class:neg={row.amountMinor < 0} class:pos={row.amountMinor > 0}>
                 {formatMoney(row.amountMinor, currentCurrency)}
               </td>

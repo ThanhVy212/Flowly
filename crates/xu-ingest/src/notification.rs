@@ -39,6 +39,9 @@ pub struct ParsedNotification {
     pub note: String,
     pub balance_after_minor: Option<i64>,
     pub direction: Direction,
+    /// Full original pasted message (never truncated) so the saved
+    /// transaction keeps the whole content, not only the parsed total.
+    pub raw_text: String,
     /// Everything the user should double-check before saving.
     pub warnings: Vec<String>,
 }
@@ -177,6 +180,7 @@ pub fn parse_notification(text: &str) -> Result<ParsedNotification> {
         note,
         balance_after_minor: balance.map(|b| b.value),
         direction,
+        raw_text: text.to_string(),
         warnings,
     })
 }
@@ -744,5 +748,26 @@ mod tests {
         let parsed = items[0].parsed.as_ref().unwrap();
         assert_eq!(parsed.amount_minor, -45_000);
         assert_eq!(parsed.occurred_date.as_deref(), Some("2026-12-12"));
+    }
+
+    #[test]
+    fn parsed_notification_keeps_full_raw_text() {
+        let message = format!(
+            "TK 1234 -45.000VND 12/12/2026 ND: {}",
+            "NOI DUNG RAT DAI ".repeat(20)
+        );
+        let parsed = parse_notification(&message).expect("parse");
+        assert_eq!(parsed.raw_text, message.trim());
+        assert!(parsed.raw_text.chars().count() > 160);
+
+        let items = parse_notifications(&message);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].parsed.as_ref().unwrap().raw_text,
+            message.trim(),
+            "batch parsed item must keep the whole message"
+        );
+        // The table preview stays bounded; only the saved details are full.
+        assert!(items[0].raw.chars().count() <= 161);
     }
 }

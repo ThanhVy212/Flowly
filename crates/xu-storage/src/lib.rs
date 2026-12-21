@@ -429,4 +429,74 @@ mod tests {
         assert_eq!(plain.fx_rate_num, None);
         assert_eq!(db.account_balance(vnd.id).unwrap(), -299_005);
     }
+
+    #[test]
+    fn details_are_persisted_and_merged() {
+        use xu_domain::transaction::{DetailField, DetailItem, TransactionDetails};
+
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(ledger, NewAccount::new("MB", AccountType::Bank, "VND"))
+            .unwrap();
+        let receipt = TransactionDetails {
+            kind: Some("receipt".into()),
+            items: vec![DetailItem {
+                name: "Cà phê sữa".into(),
+                quantity: Some("2".into()),
+                unit_price_minor: Some(20_000),
+                amount_minor: Some(40_000),
+                vat_minor: Some(3_636),
+                raw: Some("Cà phê sữa 2 20.000 40.000".into()),
+            }],
+            fields: vec![DetailField {
+                label: "Cửa hàng".into(),
+                value: "Quán A".into(),
+            }],
+            raw_text: Some("HÓA ĐƠN\nCà phê sữa 2 20.000 40.000".into()),
+            source: Some("OCR vi-VN".into()),
+        };
+        let first = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, -40_000)
+                    .status(Status::Confirmed)
+                    .details(receipt.clone()),
+            )
+            .unwrap();
+        let loaded = db.get_transaction(first.id).unwrap().unwrap();
+        let details = loaded.details().expect("details persisted");
+        assert_eq!(details, receipt);
+        assert!(loaded.details_json.is_some());
+
+        let second = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, -40_000)
+                    .status(Status::Confirmed)
+                    .details(TransactionDetails {
+                        kind: Some("notification".into()),
+                        fields: vec![DetailField {
+                            label: "Nội dung".into(),
+                            value: "Cà phê".into(),
+                        }],
+                        raw_text: Some("TK 1234 -40.000VND ND: Cà phê".into()),
+                        ..Default::default()
+                    }),
+            )
+            .unwrap();
+        db.merge_transactions(first.id, second.id).unwrap();
+        let merged = db
+            .get_transaction(first.id)
+            .unwrap()
+            .unwrap()
+            .details()
+            .expect("merged details");
+        assert_eq!(merged.kind.as_deref(), Some("receipt"));
+        assert_eq!(merged.items.len(), 1);
+        assert_eq!(merged.fields.len(), 2, "{:?}", merged.fields);
+        let raw = merged.raw_text.expect("raw text");
+        assert!(raw.contains("HÓA ĐƠN"), "{raw}");
+        assert!(raw.contains("TK 1234"), "{raw}");
+    }
 }

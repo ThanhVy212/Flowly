@@ -19,6 +19,7 @@ import type {
   ReceiptFieldsDto,
   StatusDto,
   SummaryDto,
+  TransactionDetails,
   TxnDto,
   YearComparisonDto
 } from './types';
@@ -117,6 +118,7 @@ export async function addTransaction(input: {
   confirm: boolean;
   currency?: string;
   fxRate?: string;
+  details?: TransactionDetails;
 }): Promise<TxnDto> {
   return call<TxnDto>('add_transaction', { ...input, reimbursable: input.reimbursable ?? false });
 }

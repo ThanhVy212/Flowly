@@ -27,6 +27,25 @@ pub mod tesseract;
 #[cfg(windows)]
 mod win;
 
+/// One expense line read from the receipt table. Money is in the receipt
+/// currency's minor units (whole đồng for VND, cents for USD/CNY).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptItem {
+    /// Item / product name as printed (empty when OCR lost the name column).
+    pub name: String,
+    /// Printed quantity kept as text (`2`, `0.914` kg, ...), when read.
+    pub quantity: Option<String>,
+    /// Unit price (`Giá` / `Đơn giá`) when the row prints it.
+    pub unit_price_minor: Option<i64>,
+    /// Line total (`Thành tiền`) when read.
+    pub amount_minor: Option<i64>,
+    /// Per-line VAT when printed separately on the row.
+    pub vat_minor: Option<i64>,
+    /// Original OCR row, kept even if name/quantity columns were mangled.
+    pub raw: String,
+}
+
 /// Fields the Add form needs. Money is in the currency's minor unit; for VND
 /// that is whole đồng (VND has no subunit in this app).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -39,6 +58,10 @@ pub struct ReceiptFields {
     pub total_minor: Option<i64>,
     /// VAT already included in `total_minor`, when the receipt prints it.
     pub vat_minor: Option<i64>,
+    /// Expense lines read from the receipt table (name, quantity, unit price,
+    /// line total, raw OCR row). Empty when the receipt has no readable table.
+    #[serde(default)]
+    pub items: Vec<ReceiptItem>,
     pub currency: String,
     pub raw_text: String,
     /// e.g. `vi-VN`, `en-US`.
@@ -130,6 +153,7 @@ pub fn parse_receipt_text(text: &str) -> ReceiptFields {
     let total_minor = find_total(&lines, &currency);
     let vat_minor = find_vat(&lines, total_minor, &currency);
     let invoice_number = find_invoice_number(&lines);
+    let items = find_items(&lines, &currency);
 
     if seller.is_none() {
         warnings.push("Không đọc được tên người bán — nhập tay nếu cần.".into());
@@ -147,6 +171,7 @@ pub fn parse_receipt_text(text: &str) -> ReceiptFields {
         invoice_number,
         total_minor,
         vat_minor,
+        items,
         currency,
         raw_text: text.to_string(),
         engine_language: None,
@@ -672,6 +697,250 @@ fn find_invoice_number(lines: &[&str]) -> Option<String> {
     None
 }
 
+fn is_item_header(folded: &str) -> bool {
+    folded.contains("MAT HANG")
+        || folded.contains("MET HANG")
+        || folded.contains("TEN HANG")
+        || folded.contains("HANG HOA")
+        || folded.contains("SAN PHAM")
+        || folded.contains("DON GIA")
+        || folded.contains("GIA BAN")
+        || folded.contains("D.GIA")
+        || (folded.contains(" SL") && folded.contains("GIA"))
+        || (folded.contains("THANH TIEN") && folded.contains("SL"))
+}
+
+fn is_item_end(folded: &str) -> bool {
+    if total_priority(folded).is_some() {
+        return true;
+    }
+    if folded.contains("(VAT") {
+        // Bách Hóa Xanh prints `(VAT)` as a price-column label on every item
+        // row; it is not a receipt-level VAT summary.
+        return false;
+    }
+    const END_HINTS: [&str; 28] = [
+        "TONG",
+        "TOTAL",
+        "THANH TOAN",
+        "TIEN KHACH",
+        "KHACH DUA",
+        "KHACH TRA",
+        "TIEN THUA",
+        "TIEN THOI",
+        "THOI LAI",
+        "KHACH",
+        "VAT",
+        "THUE",
+        "GTGT",
+        "GIAM GIA",
+        "CHIET KHAU",
+        "TIEN HANG",
+        "SO DU",
+        "NGAY",
+        "DATE",
+        "HOA DON",
+        "PHIEU",
+        "INVOICE",
+        "BILL NO",
+        "CAM ON",
+        "HEN GAP",
+        "POWERED",
+        "WWW.",
+        "HTTP",
+    ];
+    END_HINTS.iter().any(|hint| folded.contains(hint))
+}
+
+fn is_item_noise(folded: &str, line: &str) -> bool {
+    if date_like_re().is_match(line) || time_like_re().is_match(line) {
+        return true;
+    }
+    let trimmed = folded.trim();
+    const NOISE_STARTS: [&str; 17] = [
+        "DC",
+        "DT",
+        "DIEN THOAI",
+        "HOTLINE",
+        "SOT",
+        "SO DT",
+        "SDT",
+        "STK",
+        "MST",
+        "MA SO THUE",
+        "EMAIL",
+        "WEBSITE",
+        "TEL",
+        "FAX",
+        "PASS",
+        "WIFI",
+        "SO :",
+    ];
+    NOISE_STARTS.iter().any(|prefix| {
+        trimmed == *prefix
+            || trimmed
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with([' ', ':', '.', '-', '/']))
+    })
+}
+
+fn date_like_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\d{1,2}\s*[/-]\s*\d{1,2}\s*[/-]\s*\d{2,4}").expect("item date regex")
+    })
+}
+
+fn time_like_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\b\d{1,2}\s*:\s*\d{2}\b").expect("item time regex"))
+}
+
+fn plausible_number_token(text: &str, start: usize, end: usize) -> bool {
+    if text[..start]
+        .chars()
+        .next_back()
+        .is_some_and(|ch| ch.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    if let Some(after) = text[end..].chars().next() {
+        if after.is_ascii_alphabetic() {
+            let rest: String = text[end..].chars().take(4).collect();
+            let upper = rest.to_ascii_uppercase();
+            if !["VND", "USD", "CNY", "DONG", "DD"]
+                .iter()
+                .any(|suffix| upper.starts_with(suffix))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn parse_quantity(raw: &str) -> Option<f64> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == ',')
+        .collect();
+    if cleaned.is_empty() || cleaned.matches('.').count() + cleaned.matches(',').count() > 1 {
+        return None;
+    }
+    let value: f64 = cleaned.replace(',', ".").parse().ok()?;
+    (value > 0.0 && value <= 10_000.0).then_some(value)
+}
+
+#[derive(Debug)]
+struct ItemToken {
+    raw: String,
+    start: usize,
+    value: i64,
+    is_money: bool,
+}
+
+fn parse_item_line(line: &str, currency: &str, in_items: bool) -> Option<ReceiptItem> {
+    let original = line.trim();
+    if original.is_empty() || original.contains('%') {
+        return None;
+    }
+    let normalized = normalize_amount_spacing(original);
+    let token_re = Regex::new(r"-?\d[\d.,]*\d|-?\d").ok()?;
+    let range = total_range(currency);
+    let mut tokens = Vec::new();
+    for found in token_re.find_iter(&normalized) {
+        if !plausible_number_token(&normalized, found.start(), found.end()) {
+            continue;
+        }
+        let raw = found.as_str().to_string();
+        if raw.chars().filter(char::is_ascii_digit).count() > 13 {
+            continue;
+        }
+        let Some(value) = parse_number_for(&raw, currency) else {
+            continue;
+        };
+        let is_money = value > 0 && range.contains(&value);
+        tokens.push(ItemToken {
+            raw,
+            start: found.start(),
+            value,
+            is_money,
+        });
+    }
+
+    let money_indexes: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| token.is_money)
+        .map(|(index, _)| index)
+        .collect();
+    let money_count = money_indexes.len();
+    if money_count == 0 || (money_count == 1 && !in_items) {
+        return None;
+    }
+
+    let first_money_index = money_indexes[0];
+    let first_money_start = tokens[first_money_index].start;
+    let quantity_token = tokens[..first_money_index].iter().rev().find(|token| {
+        !token.is_money && parse_quantity(&token.raw).is_some_and(|quantity| quantity <= 1_000.0)
+    });
+    let name_end = quantity_token
+        .map(|token| token.start)
+        .unwrap_or(first_money_start);
+    let name = collapse_spaces(normalized[..name_end].trim().trim_matches(|ch: char| {
+        matches!(ch, ':' | '|' | '-' | '*' | '.' | ',' | ';') || ch.is_whitespace()
+    }));
+
+    if money_count == 1 && name.chars().filter(|ch| ch.is_alphabetic()).count() < 2 {
+        return None;
+    }
+
+    let (unit_price_minor, amount_minor) = if money_count >= 2 {
+        let unit = tokens[money_indexes[money_count - 2]].value;
+        let amount = tokens[money_indexes[money_count - 1]].value;
+        (Some(unit), Some(amount))
+    } else {
+        (None, Some(tokens[money_indexes[0]].value))
+    };
+
+    Some(ReceiptItem {
+        name,
+        quantity: quantity_token.map(|token| token.raw.clone()),
+        unit_price_minor,
+        amount_minor,
+        vat_minor: None,
+        raw: original.to_string(),
+    })
+}
+
+/// Read expense lines from the items table of a receipt. Summary/footer rows
+/// (totals, VAT, cash paid/change, bank/address lines) are deliberately skipped.
+fn find_items(lines: &[&str], currency: &str) -> Vec<ReceiptItem> {
+    let mut in_items = false;
+    let mut items = Vec::new();
+    for line in lines {
+        let folded = collapse_spaces(&fold(line));
+        if folded.is_empty() {
+            continue;
+        }
+        if is_item_header(&folded) {
+            in_items = true;
+            continue;
+        }
+        if is_item_end(&folded) {
+            in_items = false;
+            continue;
+        }
+        if is_item_noise(&folded, line) {
+            continue;
+        }
+        if let Some(item) = parse_item_line(line, currency, in_items) {
+            items.push(item);
+        }
+    }
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -851,5 +1120,94 @@ kL$mt 3d .500d) 208.000
         assert_eq!(fields.vat_minor, None);
         assert_eq!(fields.currency, "VND");
         assert!(fields.warnings.is_empty(), "{:?}", fields.warnings);
+        assert_eq!(fields.items.len(), 3, "{:?}", fields.items);
+        assert_eq!(fields.items[0].quantity.as_deref(), Some("1"));
+        assert_eq!(fields.items[0].unit_price_minor, Some(40_000));
+        assert_eq!(fields.items[0].amount_minor, Some(40_000));
+        assert_eq!(fields.items[1].amount_minor, Some(14_000));
+        assert_eq!(fields.items[2].amount_minor, Some(36_000));
+        assert!(fields.items[0].raw.contains("(VAT:"));
+    }
+
+    #[test]
+    fn parses_receipt_items_without_capturing_totals_or_cash() {
+        let text = "CỬA HÀNG MINI MART\nĐC: 12 Nguyễn Trãi, Q.1\nHÓA ĐƠN BÁN HÀNG\nNgày: 14/08/2019\nSố phiếu: 19010904\nMặt hàng SL Giá T.Tiền\nÁo 2 100.000 200.000\nTổng: 200.000\nKhách đưa: 500.000\n";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.items.len(), 1, "{:?}", fields.items);
+        let item = &fields.items[0];
+        assert_eq!(item.name, "Áo");
+        assert_eq!(item.quantity.as_deref(), Some("2"));
+        assert_eq!(item.unit_price_minor, Some(100_000));
+        assert_eq!(item.amount_minor, Some(200_000));
+
+        // GÒ COFFEE real Windows OCR output (en-US): rows with unit price and
+        // line total; total/VAT/cash lines must not become items.
+        let ocr = "\
+GO corecc
+DC: 543/' Phan van Tri, GO vap. HCM
+SOT: 0388172131
+HOÅ DON THANH TOÅN
+so : HD010222-0134
+Ngåy: 01/02/2022
+01/02/2022 1885 ra• 01 '02/2022 1932
+hång. Khåch lé
+u ngån: thu ngån
+n hång D.giå SL
+üa tuci duong den 28.000 28,000
+Yaourt dåu 32.000 32.000
+Lipton go 40.000 40.000
+Trå loi våi 32.000 32.000
+Milo Dim 35.000 35.000
+T6ng thånh tién 167.000
+VAT (100%) 167,000
+T6ng cong 167.000
+Tlén khich trå
+Tien thira 334,000
+";
+        let fields = parse_receipt_text(ocr);
+        assert_eq!(fields.total_minor, Some(167_000));
+        let names: Vec<&str> = fields.items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "üa tuci duong den",
+                "Yaourt dåu",
+                "Lipton go",
+                "Trå loi våi",
+                "Milo Dim"
+            ]
+        );
+        let sum: i64 = fields
+            .items
+            .iter()
+            .filter_map(|item| item.amount_minor)
+            .sum();
+        assert_eq!(sum, 167_000);
+        assert!(fields
+            .items
+            .iter()
+            .all(|item| !item.raw.to_lowercase().contains("t6ng")
+                && !item.raw.to_lowercase().contains("vat")));
+
+        // Quantity printed on its own OCR line; rows still keep names/prices.
+        let text = "\
+HOA DON BAN HANG
+Mat hang SL DVT Gia T.Tien
+Kem thap cam Kem 115,000 230,000
+2
+DS xay tra xanh ly 60,000 60,000
+1
+HOANG LUA 4 249,000 996,000
+Tong: 1.286.000
+Khach dua 1.128.000
+";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.total_minor, Some(1_286_000));
+        assert_eq!(fields.items.len(), 3, "{:?}", fields.items);
+        assert_eq!(fields.items[0].unit_price_minor, Some(115_000));
+        assert_eq!(fields.items[0].amount_minor, Some(230_000));
+        assert_eq!(fields.items[2].name, "HOANG LUA");
+        assert_eq!(fields.items[2].quantity.as_deref(), Some("4"));
+        assert_eq!(fields.items[2].amount_minor, Some(996_000));
     }
 }

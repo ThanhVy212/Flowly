@@ -4,7 +4,7 @@ use time::Duration;
 use uuid::Uuid;
 use xu_domain::money::Currency;
 use xu_domain::timeutil::{format_utc, now_utc, parse_datetime};
-use xu_domain::transaction::{Channel, ExpenseScope, Source, Status, Transaction};
+use xu_domain::transaction::{Channel, ExpenseScope, Source, Status, Transaction, TransactionDetails};
 use xu_domain::transfer::validate_pair;
 
 use crate::db::Db;
@@ -23,6 +23,7 @@ pub struct NewTransaction {
     pub occurred_date: Option<String>,
     pub category_id: Option<Uuid>,
     pub note: Option<String>,
+    pub details: Option<TransactionDetails>,
     pub scope: Option<ExpenseScope>,
     pub business_party: Option<String>,
     pub invoice_number: Option<String>,
@@ -51,6 +52,7 @@ impl NewTransaction {
             occurred_date: None,
             category_id: None,
             note: None,
+            details: None,
             scope: None,
             business_party: None,
             invoice_number: None,
@@ -106,6 +108,13 @@ impl NewTransaction {
 
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// Logs structured details (receipt items, raw notification, statement
+    /// row columns) alongside the transaction.
+    pub fn details(mut self, details: TransactionDetails) -> Self {
+        self.details = Some(details);
         self
     }
 
@@ -189,7 +198,7 @@ pub struct TxnQuery {
 const TXN_COLS: &str = "id, ledger_id, account_id, amount_minor, currency, scope,
      business_party, invoice_number, vat_minor, reimbursable, reported_at,
      occurred_at,
-     occurred_date, category_id, merchant_id, note, status, source, sources_json, channel,
+     occurred_date, category_id, merchant_id, note, details_json, status, source, sources_json, channel,
      external_ref, balance_after_minor, transfer_group_id, suspected_duplicate_of,
      merged_into_id, raw_event_id, import_batch_id, payment_instrument_id, goal_id,
      created_at, updated_at, device_id, deleted_at,
@@ -303,6 +312,13 @@ impl Db {
         });
 
         let hlc = self.next_hlc()?;
+        let details_json = match new.details.as_ref().filter(|details| !details.is_empty()) {
+            Some(details) => Some(
+                serde_json::to_string(details)
+                    .map_err(|error| StorageError::Other(format!("details JSON: {error}")))?,
+            ),
+            None => None,
+        };
         let txn = Transaction {
             id: Uuid::now_v7(),
             ledger_id,
@@ -323,6 +339,7 @@ impl Db {
             category_id: new.category_id,
             merchant_id: None,
             note: new.note,
+            details_json,
             status: new.status,
             source: new.source,
             sources_json,
@@ -348,14 +365,14 @@ impl Db {
                (id, ledger_id, account_id, amount_minor, currency, scope, business_party,
                 invoice_number, vat_minor, reimbursable, reported_at, occurred_at,
                 occurred_date,
-                category_id, merchant_id, note, status, source, sources_json, channel,
+                category_id, merchant_id, note, details_json, status, source, sources_json, channel,
                 external_ref, balance_after_minor, transfer_group_id, suspected_duplicate_of,
                 merged_into_id, raw_event_id, import_batch_id, import_fingerprint,
                 payment_instrument_id, goal_id, created_at, updated_at, device_id, deleted_at,
                 base_amount_minor, fx_rate_num, fx_rate_den)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                      ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
-                     ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37)",
+                     ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38)",
             rusqlite::params![
                 txn.id.to_string(),
                 txn.ledger_id.to_string(),
@@ -373,6 +390,7 @@ impl Db {
                 txn.category_id.map(|v| v.to_string()),
                 txn.merchant_id.map(|v| v.to_string()),
                 txn.note,
+                txn.details_json,
                 txn.status.as_str(),
                 txn.source.as_str(),
                 txn.sources_json,
@@ -587,14 +605,19 @@ impl Db {
         }
 
         let sources = union_sources(&survivor.sources_json, &merged.sources_json);
+        let details = merge_details(
+            survivor.details_json.as_deref(),
+            merged.details_json.as_deref(),
+        );
         let hlc = self.next_hlc()?;
         let tx = self.conn().unchecked_transaction()?;
         tx.execute(
             "UPDATE transactions
-             SET sources_json = ?1, updated_at = ?2, device_id = ?3
-             WHERE id = ?4",
+             SET sources_json = ?1, details_json = ?2, updated_at = ?3, device_id = ?4
+             WHERE id = ?5",
             rusqlite::params![
                 sources.to_string(),
+                details,
                 hlc.to_string(),
                 self.device_id(),
                 survivor_id.to_string()
@@ -916,6 +939,53 @@ fn map_insert_error(err: rusqlite::Error) -> StorageError {
     }
 }
 
+/// Combine structured details when two transactions are merged, keeping the
+/// line items / fields / raw texts from both sides without duplicates.
+fn merge_details(a: Option<&str>, b: Option<&str>) -> Option<String> {
+    let parse = |raw: Option<&str>| -> TransactionDetails {
+        raw.and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default()
+    };
+    let mut merged = parse(a);
+    let other = parse(b);
+    if merged.kind.is_none() {
+        merged.kind = other.kind;
+    }
+    if merged.source.is_none() {
+        merged.source = other.source;
+    }
+    for item in other.items {
+        if !merged.items.iter().any(|existing| existing == &item) {
+            merged.items.push(item);
+        }
+    }
+    for field in other.fields {
+        if !merged.fields.iter().any(|existing| existing == &field) {
+            merged.fields.push(field);
+        }
+    }
+    match (merged.raw_text.take(), other.raw_text) {
+        (Some(left), Some(right)) if !left.is_empty() && !right.is_empty() && left != right => {
+            merged.raw_text = Some(format!("{left}\n---\n{right}"));
+        }
+        (Some(left), Some(right)) => {
+            merged.raw_text = Some(if left.len() >= right.len() {
+                left
+            } else {
+                right
+            })
+        }
+        (Some(left), None) => merged.raw_text = Some(left),
+        (None, Some(right)) => merged.raw_text = Some(right),
+        (None, None) => {}
+    }
+    if merged.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&merged).ok()
+    }
+}
+
 fn union_sources(a: &str, b: &str) -> Value {
     let parse =
         |s: &str| -> Vec<Value> { serde_json::from_str::<Vec<Value>>(s).unwrap_or_default() };
@@ -959,6 +1029,7 @@ fn map_transaction(row: &Row<'_>) -> rusqlite::Result<Transaction> {
         category_id: crate::repo::get_opt_uuid(row, "category_id")?,
         merchant_id: crate::repo::get_opt_uuid(row, "merchant_id")?,
         note: row.get("note")?,
+        details_json: row.get("details_json")?,
         status: crate::repo::parse_enum(&status, "transaction.status")?,
         source: crate::repo::parse_enum(&source, "transaction.source")?,
         sources_json: row.get("sources_json")?,

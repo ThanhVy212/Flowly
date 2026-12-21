@@ -4649,6 +4649,7 @@ version = "0.1.0"
 dependencies = [
  "rusqlite",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "uuid",
  "xu-domain",
@@ -4710,6 +4711,7 @@ name = "xu-domain"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "time",
  "uuid",
