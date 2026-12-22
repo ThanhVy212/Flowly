@@ -40,7 +40,7 @@
     try {
       status = await installOcrPack(file);
       notice =
-        'Đã cài gói OCR tiếng Việt. Nút "Đọc hóa đơn từ ảnh" sẽ dùng Tesseract với vie.';
+        'Đã cài gói OCR tiếng Việt. Khu vực kéo thả ảnh hóa đơn sẽ dùng Tesseract với vie.';
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {

@@ -164,8 +164,9 @@ bộ cài, không tự tải — xem [`docs/ocr-pack.md`](../ocr-pack.md)): màn
 ngày 5/10, tổng tiền 8/10 (2 ảnh còn đọc sai chữ số), tên người bán giữ dấu tốt
 hơn. Gỡ gói bằng nút trong Cài đặt hoặc `xu ocr --remove-pack`.
 
-UI: màn **Nhập tay** → nút **Đọc hóa đơn từ ảnh**; CLI: `xu ocr <ảnh> [--json]
-[--text]`. Luôn hiện văn bản OCR thô để đối chiếu trước khi lưu.
+UI: màn **Nhập tay** → kéo thả ảnh vào khung **Kéo thả ảnh hóa đơn vào đây**
+(hoặc bấm để chọn ảnh); CLI: `xu ocr <ảnh> [--json] [--text]`. Luôn hiện văn
+bản OCR thô để đối chiếu trước khi lưu.
 
 ### Cách duyệt nhãn (khoảng 5 phút)
 

@@ -359,6 +359,32 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
 - Chưa làm: PaddleOCR; chưa duyệt nhãn 10 ảnh để chốt % chính xác; bản build
   chính thức không kèm gói (đúng yêu cầu).
 
+## D27. Hóa đơn điện tử + chi tiết giao dịch (schema v4)
+
+- Schema v4 (`SCHEMA_VERSION = 4`): thêm cột JSON `transactions.details_json`
+  lưu `TransactionDetails { kind, items, fields, raw_text, source }`. Hóa đơn
+  lưu đủ từng dòng hàng (tên, SL, đơn giá, thành tiền, VAT/dòng, giảm giá) và
+  các mục chi tiết, không chỉ tổng tiền; áp dụng tương tự cho tin nhắn ngân
+  hàng và nhập sao kê. DB cũ tự migrate khi mở (có backup trước khi nâng).
+- OCR ảnh nhỏ (hóa đơn điện tử VNA/HT/MISA ~436–521 px rộng, chữ bảng 5–7 px):
+  `win::recognize_passes` chạy 5 lượt tiền xử lý (2 cỡ màu, xám tăng tương
+  phản có/không xóa đường kẻ bảng, kênh tối nhất `prepare_min`) rồi
+  `fuse_receipt_texts` gộp **từng trường** theo chất lượng + đối chiếu số học
+  (items, cộng tiền hàng, VAT, tổng tiền). Tổng tiền in quá nhỏ không đọc được
+  thì chỉ suy ra từ dòng hàng/cộng tiền hàng + VAT khi là hóa đơn điện tử
+  (có `X %` miễn thuế hoặc khớp số học) và luôn kèm cảnh báo để người dùng kiểm
+  tra. Không đoán bừa tổng tiền cho hóa đơn bán lẻ thường.
+- Nhập tay: thay nút "Đọc hóa đơn từ ảnh" bằng khung kéo-thả ảnh
+  (`getCurrentWebview().onDragDropEvent`, tọa độ vật lý chia `devicePixelRatio`
+  để so khung); bấm vào khung vẫn mở hộp thoại chọn ảnh. Chỉ nhận
+  JPG/PNG/WebP, bỏ qua khi đang đọc ảnh.
+- Giới hạn đã biết (máy chưa cài Tesseract tiếng Việt): ảnh mẫu VNA đọc đúng
+  số hóa đơn, tổng tiền, VAT, dòng hàng; MISA đúng người bán, ngày, số hóa
+  đơn, dòng hàng, VAT miễn thuế, tổng tiền đối chiếu; HT đúng tổng tiền + VAT,
+  dòng hàng tạo từ cộng tiền hàng (không đọc được tên hàng/số hóa đơn/ngày do
+  chữ quá nhỏ), có cảnh báo. Muốn dấu tiếng Việt chính xác hơn: gửi ảnh/PDF gốc
+  chất lượng cao hơn hoặc cài gói Tesseract tiếng Việt tuỳ chọn.
+
 ## Quyết định còn mở
 
 

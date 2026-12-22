@@ -37,7 +37,7 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
 | UI Tauri 2 + SvelteKit | Xong khung + 6 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê, Cài đặt); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
-| OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline) + nút "Đọc hóa đơn từ ảnh" trong màn Nhập tay; Windows không có gói OCR tiếng Việt nên mặc định dùng `en-US`, dấu có thể sai — có **gói Tesseract tiếng Việt tuỳ chọn**, cài/gỡ riêng ở màn Cài đặt (không kèm bộ cài) |
+| OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline, nhiều lượt tiền xử lý rồi gộp từng trường) + khu vực **kéo thả ảnh hóa đơn** (hoặc bấm chọn ảnh) trong màn Nhập tay; đọc chi tiết hóa đơn điện tử (người bán, ngày, số hóa đơn, bảng hàng hóa, VAT, tổng tiền) và lưu kèm giao dịch. Windows không có gói OCR tiếng Việt nên mặc định dùng `en-US`, dấu có thể sai — có **gói Tesseract tiếng Việt tuỳ chọn**, cài/gỡ riêng ở màn Cài đặt (không kèm bộ cài) |
 | Dán tin nhắn/thông báo ngân hàng → gợi ý giao dịch (1 tin hoặc nhiều tin) | Xong parser heuristic + nút "Phân tích tin nhắn" trong màn Nhập tay; nhiều tin có bảng xem trước + nhập hàng loạt; CLI `xu parse-notification [--batch]` |
 | IMAP/OAuth, PDF, MoMo export, parser sao kê thật | Chưa (xem [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md)) |
 

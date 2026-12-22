@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
   import {
     addTransaction,
     deleteTransaction,
@@ -61,6 +62,8 @@
   let reimbursable = $state(false);
   let status = $state<'pending' | 'confirmed'>('pending');
   let ocrBusy = $state(false);
+  let dropActive = $state(false);
+  let dropZoneEl = $state<HTMLButtonElement | null>(null);
   let ocrWarnings = $state<string[]>([]);
   let ocrText = $state<string | null>(null);
   let ocrLanguage = $state<string | null>(null);
@@ -541,18 +544,51 @@
     };
   }
 
+  const RECEIPT_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp'];
+
+  function isReceiptImagePath(path: string): boolean {
+    const name = path.split(/[\\/]/).pop() ?? '';
+    const dot = name.lastIndexOf('.');
+    if (dot < 0) return false;
+    return RECEIPT_EXTENSIONS.includes(name.slice(dot + 1).toLowerCase());
+  }
+
+  /** Tauri reports drag positions in physical pixels relative to the webview;
+   * the drop zone's rect is in CSS pixels, so scale by devicePixelRatio. */
+  function isOverDropZone(position: { x: number; y: number }): boolean {
+    const zone = dropZoneEl;
+    if (!zone) return false;
+    const scale = window.devicePixelRatio || 1;
+    const x = position.x / scale;
+    const y = position.y / scale;
+    const rect = zone.getBoundingClientRect();
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
   async function scanReceipt() {
-    error = null;
-    notice = null;
     if (!isTauri) {
       error = 'Chế độ xem trước: đọc hóa đơn cần app Tauri.';
       return;
     }
     try {
       const file = await pickFile([
-        { name: 'Ảnh hóa đơn', extensions: ['jpg', 'jpeg', 'png', 'webp'] }
+        { name: 'Ảnh hóa đơn', extensions: RECEIPT_EXTENSIONS }
       ]);
-      if (!file) return;
+      if (file) await processReceipt(file);
+    } catch (err) {
+      error = message(err);
+    }
+  }
+
+  async function processReceipt(file: string) {
+    error = null;
+    notice = null;
+    if (!isTauri) {
+      error = 'Chế độ xem trước: đọc hóa đơn cần app Tauri.';
+      return;
+    }
+    if (ocrBusy) return;
+    try {
       ocrBusy = true;
       clearOcrState();
       attachedDetails = null;
@@ -778,7 +814,45 @@
     }
   }
 
-  onMount(load);
+  onMount(() => {
+    void load();
+    if (!isTauri) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'leave') {
+          dropActive = false;
+          return;
+        }
+        const over = isOverDropZone(payload.position);
+        if (payload.type === 'enter' || payload.type === 'over') {
+          dropActive = over && !ocrBusy;
+          return;
+        }
+        dropActive = false;
+        if (!over || ocrBusy) return;
+        const image = payload.paths.find(isReceiptImagePath);
+        if (image) {
+          void processReceipt(image);
+        } else if (payload.paths.length > 0) {
+          error = 'Chỉ nhận ảnh hóa đơn JPG, PNG hoặc WebP.';
+        }
+      })
+      .then((off) => {
+        if (disposed) off();
+        else unlisten = off;
+      })
+      .catch(() => {
+        // Drag-and-drop is a shortcut; the click-to-pick fallback stays.
+      });
+    return () => {
+      disposed = true;
+      dropActive = false;
+      unlisten?.();
+    };
+  });
 </script>
 
 <section class="panel" style="max-width:760px">
@@ -1116,12 +1190,40 @@
         </div>
       </div>
 
+      <button
+        class="drop-zone"
+        class:drop-active={dropActive}
+        type="button"
+        onclick={scanReceipt}
+        disabled={ocrBusy || saving}
+        bind:this={dropZoneEl}
+        aria-label="Kéo thả ảnh hóa đơn vào đây hoặc bấm để chọn ảnh"
+      >
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+          <path
+            d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span class="drop-title">
+          {ocrBusy
+            ? 'Đang đọc hóa đơn…'
+            : dropActive
+              ? 'Thả ảnh hóa đơn để đọc'
+              : 'Kéo thả ảnh hóa đơn vào đây'}
+        </span>
+        <span class="drop-sub">
+          Hoặc bấm để chọn ảnh · JPG, PNG, WebP · Hóa đơn điện tử, hóa đơn bán lẻ
+        </span>
+      </button>
+
       <div class="actions">
         <button class="btn" type="submit" disabled={saving}>
           {saving ? 'Đang lưu…' : 'Lưu giao dịch'}
-        </button>
-        <button class="btn secondary" type="button" onclick={scanReceipt} disabled={ocrBusy || saving}>
-          {ocrBusy ? 'Đang đọc ảnh…' : 'Đọc hóa đơn từ ảnh'}
         </button>
         <a class="btn secondary" href="/pending">Xem chờ duyệt</a>
       </div>
@@ -1180,6 +1282,57 @@
 </section>
 
 <style>
+  .drop-zone {
+    margin: 0.25rem 0 1rem;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3rem;
+    padding: 1.1rem 1rem;
+    border: 1.5px dashed var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--panel-2);
+    color: var(--muted);
+    font: inherit;
+    text-align: center;
+    cursor: pointer;
+    transition:
+      border-color 120ms ease,
+      background 120ms ease,
+      color 120ms ease;
+  }
+  .drop-zone:hover:not(:disabled),
+  .drop-zone:focus-visible {
+    border-color: var(--brand);
+    color: var(--ink);
+    background: var(--brand-soft);
+    outline: none;
+  }
+  .drop-zone.drop-active {
+    border-color: var(--brand);
+    border-style: solid;
+    background: var(--brand-soft);
+    color: var(--ink);
+  }
+  .drop-zone:disabled {
+    cursor: default;
+    opacity: 0.75;
+  }
+  .drop-zone svg {
+    color: var(--brand-strong);
+  }
+  .drop-title {
+    font-weight: 600;
+    font-size: 0.95rem;
+    color: var(--ink);
+  }
+  .drop-sub {
+    font-size: 0.8rem;
+    line-height: 1.4;
+    color: var(--muted);
+  }
   .paste-box {
     margin: 0 0 1rem;
   }

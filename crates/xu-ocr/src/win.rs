@@ -18,6 +18,12 @@ use windows::core::HSTRING;
 const PASS_TARGETS: [u32; 2] = [1200, 2000];
 /// Windows.Media.Ocr refuses images whose longest side exceeds 2600 px.
 const MAX_DIMENSION: u32 = 2400;
+/// E-invoice screenshots are often only ~450-550 px wide, so the table text is
+/// 5-7 px tall. An enhanced pass (table grid removed, grayscale, contrast
+/// stretched, sharpened) is OCR'd at up to 2400 px with a higher zoom cap.
+const ENHANCED_TARGET: u32 = 2400;
+const ENHANCED_MAX_ZOOM: f32 = 5.5;
+const DARK_LINE_THRESHOLD: u8 = 200;
 
 pub fn available_languages() -> Result<Vec<String>> {
     init_winrt();
@@ -30,7 +36,11 @@ pub fn available_languages() -> Result<Vec<String>> {
     Ok(tags)
 }
 
-pub fn recognize(path: &Path) -> Result<(String, Option<String>)> {
+/// OCR the same image with several preprocessing variants (colour zooms,
+/// contrast-stretched grayscale with/without table-grid removal, min-channel)
+/// and return every pass's text. A single pass rarely reads every field of a
+/// small e-invoice screenshot, so the parser fuses fields across passes.
+pub fn recognize_passes(path: &Path) -> Result<(Vec<String>, Option<String>)> {
     init_winrt();
 
     let original =
@@ -42,15 +52,27 @@ pub fn recognize(path: &Path) -> Result<(String, Option<String>)> {
         .and_then(|lang| lang.LanguageTag().ok())
         .map(|tag| tag.to_string());
 
-    let mut best: Option<(i32, String)> = None;
-    let mut seen_dimensions: Vec<(u32, u32)> = Vec::new();
+    let mut texts = Vec::new();
+    let mut seen_dimensions: Vec<(u8, u32, u32)> = Vec::new();
+    let mut passes: Vec<(u8, DynamicImage, f32, f32)> = Vec::new();
     for target in PASS_TARGETS {
         let (processed, scale_x, scale_y) = prepare_image(&original, target);
+        passes.push((0, processed, scale_x, scale_y));
+    }
+    for (variant, remove_lines) in [(1u8, false), (2u8, true)] {
+        let (processed, scale_x, scale_y) = prepare_enhanced(&original, remove_lines);
+        passes.push((variant, processed, scale_x, scale_y));
+    }
+    let (processed, scale_x, scale_y) = prepare_min(&original);
+    passes.push((3, processed, scale_x, scale_y));
+
+    for (variant, processed, scale_x, scale_y) in passes {
         let dimensions = (processed.width(), processed.height());
-        if seen_dimensions.contains(&dimensions) {
+        let key = (variant, dimensions.0, dimensions.1);
+        if seen_dimensions.contains(&key) {
             continue;
         }
-        seen_dimensions.push(dimensions);
+        seen_dimensions.push(key);
 
         let result = ocr_bitmap(&engine, &processed)?;
         let mut rows = build_rows(&result)?;
@@ -66,42 +88,211 @@ pub fn recognize(path: &Path) -> Result<(String, Option<String>)> {
             }
         }
 
-        let text = rows
-            .iter()
-            .map(|row| row.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let score = score_text(&text);
-        if best
-            .as_ref()
-            .map_or(true, |(best_score, _)| score > *best_score)
-        {
-            best = Some((score, text));
+        texts.push(
+            rows.iter()
+                .map(|row| row.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+
+    Ok((texts, language))
+}
+
+/// Grayscale, table-grid removal (optional), contrast stretch and sharpening
+/// for small e-invoice screenshots. OCR still decides whether this pass wins.
+fn prepare_enhanced(img: &DynamicImage, remove_lines: bool) -> (DynamicImage, f32, f32) {
+    let (width, height) = (img.width(), img.height());
+    let longest = width.max(height);
+    if longest == 0 {
+        return (img.clone(), 1.0, 1.0);
+    }
+    let mut gray = img.to_luma8();
+    if remove_lines {
+        gray = remove_table_lines(&gray);
+    }
+    let factor = if longest > MAX_DIMENSION {
+        MAX_DIMENSION as f32 / longest as f32
+    } else {
+        (ENHANCED_TARGET as f32 / longest as f32).min(ENHANCED_MAX_ZOOM)
+    };
+    let processed = if (factor - 1.0).abs() < 0.01 {
+        DynamicImage::ImageLuma8(gray)
+    } else {
+        let new_width = ((width as f32 * factor).round() as u32).max(1);
+        let new_height = ((height as f32 * factor).round() as u32).max(1);
+        DynamicImage::ImageLuma8(gray).resize_exact(new_width, new_height, FilterType::Lanczos3)
+    };
+    let processed = sharpen_image(&stretch_contrast(&processed));
+    let scale_x = processed.width() as f32 / width as f32;
+    let scale_y = processed.height() as f32 / height as f32;
+    (processed, scale_x, scale_y)
+}
+
+/// Small coloured invoice text (e.g. the red MISA/HT numbers and grey labels)
+/// loses strokes when converted with the usual luma formula. The darkest
+/// channel keeps every ink pixel, which reads noticeably better after the
+/// same contrast stretch/sharpen used by the enhanced pass.
+fn prepare_min(img: &DynamicImage) -> (DynamicImage, f32, f32) {
+    let (width, height) = (img.width(), img.height());
+    let longest = width.max(height);
+    if longest == 0 {
+        return (img.clone(), 1.0, 1.0);
+    }
+    let rgb = img.to_rgb8();
+    let mut gray = image::GrayImage::new(width, height);
+    for (x, y, pixel) in rgb.enumerate_pixels() {
+        gray.put_pixel(x, y, image::Luma([pixel[0].min(pixel[1]).min(pixel[2])]));
+    }
+    let stretched = stretch_contrast(&DynamicImage::ImageLuma8(gray));
+    let factor = if longest > MAX_DIMENSION {
+        MAX_DIMENSION as f32 / longest as f32
+    } else {
+        (ENHANCED_TARGET as f32 / longest as f32).min(ENHANCED_MAX_ZOOM)
+    };
+    let processed = if (factor - 1.0).abs() < 0.01 {
+        stretched
+    } else {
+        let new_width = ((width as f32 * factor).round() as u32).max(1);
+        let new_height = ((height as f32 * factor).round() as u32).max(1);
+        stretched.resize_exact(new_width, new_height, FilterType::Lanczos3)
+    };
+    let processed = sharpen_image(&processed);
+    let scale_x = processed.width() as f32 / width as f32;
+    let scale_y = processed.height() as f32 / height as f32;
+    (processed, scale_x, scale_y)
+}
+
+/// Remove thin horizontal/vertical table rules: long continuous dark runs
+/// (allowing a 1 px gap for anti-aliasing) are painted white. Text strokes are
+/// too short to match, while the grid lines otherwise cut through digits when
+/// the image is upscaled.
+fn remove_table_lines(gray: &image::GrayImage) -> image::GrayImage {
+    let width = gray.width() as usize;
+    let height = gray.height() as usize;
+    if width == 0 || height == 0 {
+        return gray.clone();
+    }
+    let mut pixels = gray.clone().into_raw();
+    let min_horizontal = (width / 10).max(30);
+    let min_vertical = (height / 25).max(15);
+
+    for y in 0..height {
+        let row = y * width;
+        let mut x = 0;
+        while x < width {
+            if pixels[row + x] >= DARK_LINE_THRESHOLD {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            let mut last = x;
+            let mut gaps = 0;
+            while x < width {
+                if pixels[row + x] < DARK_LINE_THRESHOLD {
+                    last = x;
+                    gaps = 0;
+                } else {
+                    gaps += 1;
+                    if gaps > 1 {
+                        break;
+                    }
+                }
+                x += 1;
+            }
+            if last + 1 - start >= min_horizontal {
+                let y0 = y.saturating_sub(1);
+                let y1 = (y + 2).min(height);
+                for yy in y0..y1 {
+                    pixels[yy * width + start..=yy * width + last].fill(255);
+                }
+            }
         }
     }
 
-    Ok((best.map(|(_, text)| text).unwrap_or_default(), language))
+    for x in 0..width {
+        let mut y = 0;
+        while y < height {
+            if pixels[y * width + x] >= DARK_LINE_THRESHOLD {
+                y += 1;
+                continue;
+            }
+            let start = y;
+            let mut last = y;
+            let mut gaps = 0;
+            while y < height {
+                if pixels[y * width + x] < DARK_LINE_THRESHOLD {
+                    last = y;
+                    gaps = 0;
+                } else {
+                    gaps += 1;
+                    if gaps > 1 {
+                        break;
+                    }
+                }
+                y += 1;
+            }
+            if last + 1 - start >= min_vertical {
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 2).min(width);
+                for yy in start..=last {
+                    pixels[yy * width + x0..yy * width + x1].fill(255);
+                }
+            }
+        }
+    }
+
+    image::GrayImage::from_raw(width as u32, height as u32, pixels).unwrap_or_else(|| gray.clone())
 }
 
-/// Prefer the OCR pass that yields a confident total and the most other
-/// receipt fields. Ties keep the earlier (smaller) pass.
-fn score_text(text: &str) -> i32 {
-    let fields = crate::parse_receipt_text(text);
-    let mut score = 0;
-    if let Some((_, priority)) = crate::total_confidence(text) {
-        // A parsed total is worth far more than any ancillary field.
-        score += 500 + priority * 10;
+/// Stretch the darkest/brightest 0.5% of pixels to 0/255.
+fn stretch_contrast(img: &DynamicImage) -> DynamicImage {
+    let mut luma = img.to_luma8();
+    let mut hist = [0usize; 256];
+    for pixel in luma.pixels() {
+        hist[pixel[0] as usize] += 1;
     }
-    if fields.date.is_some() {
-        score += 60;
+    let total: usize = hist.iter().sum();
+    if total == 0 {
+        return DynamicImage::ImageLuma8(luma);
     }
-    if fields.invoice_number.is_some() {
-        score += 15;
+    let low_target = (total / 200).max(1);
+    let high_target = total - low_target;
+    let mut acc = 0usize;
+    let mut low = 0u8;
+    for (value, count) in hist.iter().enumerate() {
+        acc += *count;
+        if acc >= low_target {
+            low = value as u8;
+            break;
+        }
     }
-    if fields.seller.is_some() {
-        score += 5;
+    acc = 0;
+    let mut high = 255u8;
+    for (value, count) in hist.iter().enumerate() {
+        acc += *count;
+        if acc >= high_target {
+            high = value as u8;
+            break;
+        }
     }
-    score
+    if high <= low.saturating_add(8) {
+        return DynamicImage::ImageLuma8(luma);
+    }
+    let span = (high - low) as f32;
+    for pixel in luma.pixels_mut() {
+        let stretched = (pixel[0].saturating_sub(low) as f32) * 255.0 / span;
+        pixel[0] = stretched.clamp(0.0, 255.0) as u8;
+    }
+    DynamicImage::ImageLuma8(luma)
+}
+
+fn sharpen_image(img: &DynamicImage) -> DynamicImage {
+    let sharpened = image::imageops::filter3x3(
+        &img.to_luma8(),
+        &[0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0],
+    );
+    DynamicImage::ImageLuma8(sharpened)
 }
 
 fn prepare_image(img: &DynamicImage, target: u32) -> (DynamicImage, f32, f32) {
