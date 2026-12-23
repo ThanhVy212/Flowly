@@ -370,6 +370,45 @@ mod tests {
     }
 
     #[test]
+    fn restore_keeps_receipt_image_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = seeded(dir.path());
+        let ledger = db.default_ledger().unwrap().unwrap();
+        let txn = db
+            .query_transactions(ledger.id, &Default::default())
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let bytes = b"RIFF\x10\x00\x00\x00WEBPVP8 fake-image-bytes";
+        db.create_receipt_image(ledger.id, txn.id, "image/webp", 640, 480, bytes)
+            .unwrap();
+
+        let file = dir.path().join("image.xubk");
+        create_backup(&db, "password-1234", &file).unwrap();
+
+        let fresh = Db::open(
+            dir.path().join("restored-image.db"),
+            &xu_storage::generate_key_hex(),
+        )
+        .unwrap();
+        restore_backup(&file, "password-1234", &fresh).unwrap();
+        let fresh_ledger = fresh.default_ledger().unwrap().unwrap();
+
+        let restored = fresh
+            .get_receipt_image(fresh_ledger.id, txn.id)
+            .unwrap()
+            .expect("restored image row");
+        assert_eq!(restored.info.mime, "image/webp");
+        assert_eq!((restored.info.width, restored.info.height), (640, 480));
+        assert_eq!(restored.data, bytes);
+        assert!(fresh
+            .receipt_image_transaction_ids(fresh_ledger.id)
+            .unwrap()
+            .contains(&txn.id));
+    }
+
+    #[test]
     fn wrong_password_and_tampering_are_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let db = seeded(dir.path());

@@ -11,10 +11,12 @@ anyhow = { workspace = true }
 dirs = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 unicode-normalization = { workspace = true }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image-webp = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

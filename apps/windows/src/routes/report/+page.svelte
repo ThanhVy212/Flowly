@@ -395,7 +395,12 @@
             <td class="muted nowrap">{row.occurredDate.slice(8)}/{row.occurredDate.slice(5, 7)}</td>
             <td>
               {row.note || '(không ghi chú)'}
-              <TxnDetails details={row.details} currency={row.currency} />
+              <TxnDetails
+                details={row.details}
+                currency={row.currency}
+                transactionId={row.id}
+                hasReceiptImage={row.hasReceiptImage}
+              />
             </td>
             <td class="muted">{row.categoryName ?? '—'}</td>
             <td>{row.businessParty ?? '—'}</td>

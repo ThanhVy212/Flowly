@@ -85,6 +85,8 @@ export interface TxnDto {
   reimbursable: boolean;
   reportedAt: string | null;
   flag: string | null;
+  /** True when a compressed receipt image is saved with the transaction. */
+  hasReceiptImage?: boolean;
 }
 
 export interface CategoryDto {
@@ -171,6 +173,7 @@ export interface BusinessRowDto {
   fxRateDen: number | null;
   reimbursable: boolean;
   reportedAt: string | null;
+  hasReceiptImage?: boolean;
 }
 
 export interface FxRateDto {
@@ -288,6 +291,38 @@ export interface TesseractStatusDto {
   hasVietnamese: boolean;
 }
 
+export interface InstalledOcrPackDto {
+  zipName: string;
+  catalogId: string | null;
+  license: string | null;
+  source: string | null;
+}
+
+export interface OcrLibraryPackDto {
+  fileName: string;
+  path: string;
+  byteSize: number;
+  languages: string[];
+  valid: boolean;
+  problem: string | null;
+  catalogId: string | null;
+  installed: boolean;
+}
+
+export interface OcrCatalogEntryDto {
+  id: string;
+  name: string;
+  description: string;
+  languages: string[];
+  license: string;
+  source: string;
+  sourceUrl: string;
+  approxSize: string;
+  fileNames: string[];
+  status: 'active' | 'available' | 'invalid' | 'missing' | string;
+  localPath: string | null;
+}
+
 export interface OcrStatusDto {
   windowsLanguages: string[];
   tesseract: TesseractStatusDto | null;
@@ -295,6 +330,10 @@ export interface OcrStatusDto {
   activeLanguage: string | null;
   packDir: string | null;
   packManaged: boolean;
+  libraryDir: string;
+  library: OcrLibraryPackDto[];
+  catalog: OcrCatalogEntryDto[];
+  installedPack: InstalledOcrPackDto | null;
 }
 
 export interface ParsedNotificationDto {

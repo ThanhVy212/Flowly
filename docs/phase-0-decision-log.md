@@ -385,6 +385,59 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   chữ quá nhỏ), có cảnh báo. Muốn dấu tiếng Việt chính xác hơn: gửi ảnh/PDF gốc
   chất lượng cao hơn hoặc cài gói Tesseract tiếng Việt tuỳ chọn.
 
+## D28. Giao dịch đã duyệt chưa phân loại, ảnh hóa đơn nén, thư viện gói OCR, OCR không dấu
+
+- **Đã duyệt nhưng chưa phân loại (#1)**: bucket "Chưa phân loại" của báo
+  cáo/Tổng quan vẫn là `scope IS NULL` (expense, confirmed) để không đổi số
+  liệu cũ. Thêm `Db::list_confirmed_unclassified`: giao dịch `confirmed`,
+  expense, chưa xoá, có `scope IS NULL` **hoặc** `category_id IS NULL`, xếp
+  scope-null trước; command `list_unclassified`, panel `#unclassified` trong
+  Chờ duyệt (chọn được cả loại lẫn danh mục sau khi duyệt, gỡ gán được); link
+  `/pending#unclassified` từ Tổng quan/Báo cáo; test storage 16.
+- **OCR không có gói tiếng Việt (#4)**: Windows OCR `en-US` không đọc được dấu;
+  khi engine không phải `vi*`, `fuse_windows_passes` bỏ dấu toàn bộ pass OCR
+  (`deaccent_vietnamese`: NFD + bỏ combining mark + `đ/Đ/ð/Ð`→`d/D`, bỏ U+FFFD)
+  để ra chữ ASCII sạch (`"Kem đánh răng"` → `"kem danh rang"`, `"hành lá ngò
+  gai"` → `"hanh la ngo gai"`) thay vì ký tự rác làm lỗi form; vẫn cảnh báo
+  "đã bỏ dấu tiếng Việt". `plausible_number_token`/`parse_item_line` chấp nhận
+  hậu tố đơn vị/tiền tệ (`D` cho `đ`, `KG`, `G`, `ML`, `L`, `CHAI`, `GOI`,
+  `HOP`, `X`…) và không coi token số có đơn vị khối lượng/SL (trước/sau, dính
+  liền/cách) là tiền dù rơi vào range VND — sửa `1,500 kg` bị đọc thành
+  1.500đ. Có test riêng.
+- **Ảnh hóa đơn nén (#2)**: schema v5 (`docs/schema-v5.sql`,
+  `SCHEMA_VERSION = 5`): bảng `receipt_images` (BLOB WebP, mime, width, height,
+  byte_size, transaction_id, ledger_id, created_at/updated_at/device_id/
+  deleted_at, FK + index transaction_id). `xu-ocr::receipt_image::
+  compress_receipt_image` dùng `image-webp` lossy: cạnh dài tối đa 1600 px,
+  quality 78; fallback q62/1280/1024/800; cap 300 KB; nền trắng cho alpha;
+  vượt cap thì không lưu ảnh, giao dịch vẫn lưu và UI báo rõ. Đo 10 ảnh thật
+  (gốc 23–295 KB, 293–717 px): WebP còn 10–51 KB/ảnh. Đã thêm `receipt_images`
+  vào allowlist backup (`TABLES`, sau `transactions`) để `$blob` hex tự động
+  dump/restore; test backup 5 (có round-trip BLOB). UI: sau khi tạo giao dịch
+  từ ảnh, `saveReceiptImage` lưu ảnh; lỗi lưu ảnh không làm mất giao dịch
+  (notice ghi lý do); `TxnDto`/`BusinessRowDto` có `hasReceiptImage`;
+  `TxnDetails` lazy-load `readReceiptImage` trả data URL base64 (tự viết
+  encoder, không thêm crate) và hiện nút "Xem ảnh hóa đơn gốc" ở Tổng
+  quan/Chờ duyệt/Báo cáo. Ảnh gốc trên đĩa không bị sửa/xoá.
+- **Thư viện gói OCR (#3)**: `xu-ocr::tesseract` quét thư viện cục bộ
+  `%APPDATA%\xu\ocr\library` (tối đa 100 zip) + danh mục gợi ý
+  `tesseract-vie-fast` / `tesseract-vie-best` (nguồn `tesseract-ocr`,
+  Apache-2.0, kích thước, tên file `flowly-ocr-vi-fast.zip` /
+  `flowly-ocr-vi-best.zip` / `flowly-ocr-vi.zip`; chỉ metadata, **không tự
+  tải mạng**). `inspect_zip` đọc central directory, kiểm `tesseract.exe` +
+  `tessdata/vie.traineddata` + ngôn ngữ; cài thành công ghi
+  `flowly-pack.json` trong `%APPDATA%\xu\ocr\tesseract`; `OcrStatus` thêm
+  `libraryDir`, `library`, `catalog`, `installedPack`; màn Cài đặt hiện danh
+  mục/nguồn/giấy phép/trạng thái, file thư viện, nút cài từ thư viện hoặc chọn
+  `.zip` bất kỳ, gỡ gói; CLI `xu ocr --languages` in thêm thư viện/danh mục.
+  Gói Tesseract/`traineddata` **không** nằm trong repo/bộ cài; script
+  `scripts/make-ocr-pack.ps1` và `docs/ocr-pack.md` cập nhật cách đặt tên
+  khớp thư viện. Có test quét thư viện, zip lỗi, manifest, cài lỗi giữ gói cũ,
+  gỡ gói.
+- Kiểm chứng test: `xu-ocr` 37 unit + 1 `tests/ocr_local.rs`; `xu-storage`
+  16; `xu-backup` 5; `xu-domain` 26; `xu-analytics` 10; `xu-ingest` 32;
+  `svelte-check` 0 lỗi/0 cảnh báo. (Build/smoke exe ghi ở báo cáo bàn giao.)
+
 ## Quyết định còn mở
 
 

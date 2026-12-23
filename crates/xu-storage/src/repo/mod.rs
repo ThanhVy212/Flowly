@@ -7,6 +7,7 @@ pub mod import;
 pub mod ledger;
 pub mod profile;
 pub mod raw;
+pub mod receipt_image;
 pub mod transaction;
 
 use rusqlite::Row;
@@ -21,6 +22,7 @@ pub use import::{ImportBatch, NewImportBatch, NewImportProfile};
 pub use ledger::Ledger;
 pub use profile::{NewCheckpoint, NewSourceProfile, SourceProfile};
 pub use raw::{InsertOutcome, NewRawEvent, ParseState, ParseStatus};
+pub use receipt_image::{ReceiptImage, ReceiptImageInfo};
 pub use transaction::{NewTransaction, TxnQuery};
 
 pub(crate) fn get_uuid(row: &Row<'_>, name: &str) -> rusqlite::Result<Uuid> {

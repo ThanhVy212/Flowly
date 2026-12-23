@@ -1,18 +1,49 @@
 <script lang="ts">
   import { formatMoney } from '$lib/format';
+  import { readReceiptImage } from '$lib/backend';
   import type { TransactionDetails } from '$lib/types';
 
   let {
     details,
     currency = 'VND',
     open = false,
-    showRaw = true
+    showRaw = true,
+    transactionId,
+    hasReceiptImage = false
   }: {
     details?: TransactionDetails | null;
     currency?: string;
     open?: boolean;
     showRaw?: boolean;
+    transactionId?: string;
+    hasReceiptImage?: boolean;
   } = $props();
+
+  let imageData = $state<string | null>(null);
+  let imageLoading = $state(false);
+  let imageError = $state<string | null>(null);
+
+  async function toggleReceiptImage() {
+    if (imageData) {
+      imageData = null;
+      return;
+    }
+    if (!transactionId) return;
+    imageLoading = true;
+    imageError = null;
+    try {
+      const data = await readReceiptImage(transactionId);
+      if (data) {
+        imageData = data;
+      } else {
+        imageError = 'Không tìm thấy ảnh hóa đơn đã lưu cho giao dịch này.';
+      }
+    } catch (error) {
+      imageError = error instanceof Error ? error.message : String(error);
+    } finally {
+      imageLoading = false;
+    }
+  }
 
   const kindLabels: Record<string, string> = {
     receipt: 'Chi tiết hóa đơn',
@@ -48,6 +79,23 @@
     <summary>{summaryText}</summary>
     {#if details.source}
       <div class="detail-source muted">Nguồn: {details.source}</div>
+    {/if}
+    {#if transactionId && hasReceiptImage}
+      <div class="receipt-image-box">
+        <button type="button" class="link-btn" onclick={toggleReceiptImage} disabled={imageLoading}>
+          {imageLoading
+            ? 'Đang tải ảnh hóa đơn…'
+            : imageData
+              ? 'Ẩn ảnh hóa đơn'
+              : 'Xem ảnh hóa đơn gốc'}
+        </button>
+        {#if imageError}
+          <div class="image-error">{imageError}</div>
+        {/if}
+        {#if imageData}
+          <img class="receipt-image" src={imageData} alt="Ảnh hóa đơn gốc đã lưu" />
+        {/if}
+      </div>
     {/if}
     {#if fields.length > 0}
       <dl class="detail-fields">
@@ -129,6 +177,37 @@
   }
   .detail-source {
     margin-top: 4px;
+    font-size: 0.75rem;
+  }
+  .receipt-image-box {
+    margin-top: 6px;
+  }
+  .link-btn {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--brand-strong);
+    font: inherit;
+    font-weight: 500;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .link-btn:disabled {
+    cursor: wait;
+    opacity: 0.7;
+  }
+  .receipt-image {
+    display: block;
+    max-width: min(100%, 520px);
+    max-height: 520px;
+    margin-top: 5px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: #fff;
+  }
+  .image-error {
+    margin-top: 3px;
+    color: var(--danger, #b42318);
     font-size: 0.75rem;
   }
   .detail-fields {

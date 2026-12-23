@@ -491,7 +491,12 @@
                   <span class="badge scope-business" style="margin-left:6px">DN</span>
                 {/if}
                 {#if txn.category}<div class="muted" style="font-size:12px">{txn.category}</div>{/if}
-                <TxnDetails details={txn.details} currency={txn.currency} />
+                <TxnDetails
+                  details={txn.details}
+                  currency={txn.currency}
+                  transactionId={txn.id}
+                  hasReceiptImage={txn.hasReceiptImage}
+                />
               </td>
               <td class="muted">{txn.accountName}</td>
               <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>

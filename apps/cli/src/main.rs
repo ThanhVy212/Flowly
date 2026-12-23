@@ -1793,6 +1793,47 @@ fn print_ocr_status(status: &xu_ocr::tesseract::OcrStatus) {
              `xu ocr --install-pack <file.zip>` hoặc màn Cài đặt trong app."
         ),
     }
+    if let Some(installed) = &status.installed_pack {
+        println!(
+            "Gói đã cài:  {} ({})",
+            installed.zip_name,
+            installed.catalog_id.as_deref().unwrap_or("gói tự tạo")
+        );
+    }
+    if !status.library_dir.is_empty() {
+        println!("Thư viện:    {}", status.library_dir);
+    }
+    for entry in &status.catalog {
+        let state = match entry.status.as_str() {
+            "active" => "đang dùng",
+            "available" => "có sẵn trong thư viện",
+            "invalid" => "file không hợp lệ",
+            _ => "chưa có file",
+        };
+        println!(
+            "  - {} [{}] — {}, {} · {} ({state})",
+            entry.name, entry.id, entry.license, entry.approx_size, entry.source
+        );
+    }
+    for pack in &status.library {
+        let state = if pack.installed {
+            "đang cài".to_string()
+        } else if pack.valid {
+            "cài được".to_string()
+        } else {
+            format!("lỗi: {}", pack.problem.as_deref().unwrap_or("không hợp lệ"))
+        };
+        println!(
+            "  · {} ({} KB, {}) — {state}",
+            pack.file_name,
+            (pack.byte_size / 1024).max(1),
+            if pack.languages.is_empty() {
+                "không rõ ngôn ngữ".to_string()
+            } else {
+                pack.languages.join(", ")
+            }
+        );
+    }
     if status.active == "tesseract" {
         println!(
             "Đang dùng:   {} — đọc được dấu tiếng Việt.",

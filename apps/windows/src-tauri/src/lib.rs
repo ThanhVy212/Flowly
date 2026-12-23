@@ -222,6 +222,16 @@ struct TxnDto {
     reimbursable: bool,
     reported_at: Option<String>,
     flag: Option<String>,
+    /// True when a compressed receipt image is stored for this transaction.
+    has_receipt_image: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceiptImageInfoDto {
+    width: i64,
+    height: i64,
+    byte_size: i64,
 }
 
 #[derive(Serialize)]
@@ -339,6 +349,7 @@ struct BusinessRowDto {
     fx_rate_den: Option<i64>,
     reimbursable: bool,
     reported_at: Option<String>,
+    has_receipt_image: bool,
 }
 
 #[derive(Serialize)]
@@ -485,6 +496,7 @@ fn txn_dtos(
         .into_iter()
         .map(|category| (category.id, category.name))
         .collect();
+    let with_image = db.receipt_image_transaction_ids(ledger_id)?;
 
     Ok(txns
         .iter()
@@ -516,6 +528,7 @@ fn txn_dtos(
                 (_, Some(_)) => Some("nghi trùng".to_string()),
                 _ => None,
             },
+            has_receipt_image: with_image.contains(&txn.id),
         })
         .collect())
 }
@@ -1012,6 +1025,7 @@ fn scope_overview(
 fn business_report_dto(db: &Db, ledger_id: Uuid, month: Option<&str>) -> Result<BusinessReportDto> {
     let (label, from, to) = month_bounds(month)?;
     let report = business_report(db.conn(), ledger_id, &from, &to)?;
+    let with_image = db.receipt_image_transaction_ids(ledger_id)?;
     Ok(BusinessReportDto {
         month: label,
         currency: report.currency,
@@ -1038,6 +1052,7 @@ fn business_report_dto(db: &Db, ledger_id: Uuid, month: Option<&str>) -> Result<
                 fx_rate_den: row.fx_rate_den,
                 reimbursable: row.reimbursable,
                 reported_at: row.reported_at,
+                has_receipt_image: with_image.contains(&row.id),
             })
             .collect(),
         row_count: report.row_count,
@@ -1418,6 +1433,77 @@ fn create_backup(
 }
 
 // ---------------------------------------------------------------------------
+// Receipt images (stored compressed, lazy-loaded by the detail view)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn save_receipt_image(
+    state: State<'_, AppState>,
+    transaction_id: String,
+    source_path: String,
+) -> std::result::Result<ReceiptImageInfoDto, String> {
+    let compressed = xu_ocr::receipt_image::compress_receipt_image(Path::new(&source_path))
+        .map_err(|error| format!("{error:#}"))?;
+    let txn_id = parse_uuid(&transaction_id).map_err(|error| format!("{error:#}"))?;
+    with_db(&state, |db, ledger, _| {
+        let info = db.create_receipt_image(
+            ledger.id,
+            txn_id,
+            xu_ocr::receipt_image::MIME,
+            compressed.width,
+            compressed.height,
+            &compressed.bytes,
+        )?;
+        Ok(ReceiptImageInfoDto {
+            width: info.width,
+            height: info.height,
+            byte_size: info.byte_size,
+        })
+    })
+}
+
+#[tauri::command]
+fn read_receipt_image(
+    state: State<'_, AppState>,
+    transaction_id: String,
+) -> std::result::Result<Option<String>, String> {
+    let txn_id = parse_uuid(&transaction_id).map_err(|error| format!("{error:#}"))?;
+    with_db(&state, |db, ledger, _| {
+        let Some(image) = db.get_receipt_image(ledger.id, txn_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(format!(
+            "data:{};base64,{}",
+            image.info.mime,
+            base64_encode(&image.data)
+        )))
+    })
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(b2 & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 #[tauri::command]
 fn read_receipt(path: String) -> std::result::Result<xu_ocr::ReceiptFields, String> {
     xu_ocr::read_receipt(Path::new(&path)).map_err(|error| format!("{error:#}"))
@@ -1482,6 +1568,8 @@ pub fn run() {
             statement_head,
             save_statement_profile,
             read_receipt,
+            save_receipt_image,
+            read_receipt_image,
             ocr_status,
             install_ocr_pack,
             remove_ocr_pack,

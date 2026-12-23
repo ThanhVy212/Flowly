@@ -193,7 +193,12 @@
                     : ''}
                 </div>
               {/if}
-              <TxnDetails details={txn.details} currency={txn.currency} />
+              <TxnDetails
+                details={txn.details}
+                currency={txn.currency}
+                transactionId={txn.id}
+                hasReceiptImage={txn.hasReceiptImage}
+              />
             </td>
             <td class="muted">{txn.accountName}</td>
             <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>
@@ -291,7 +296,12 @@
                     : ''}
                 </div>
               {/if}
-              <TxnDetails details={txn.details} currency={txn.currency} />
+              <TxnDetails
+                details={txn.details}
+                currency={txn.currency}
+                transactionId={txn.id}
+                hasReceiptImage={txn.hasReceiptImage}
+              />
             </td>
             <td class="muted">{txn.accountName}</td>
             <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>

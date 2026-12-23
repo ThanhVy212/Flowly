@@ -221,6 +221,19 @@ export async function readReceipt(path: string): Promise<ReceiptFieldsDto> {
   return call<ReceiptFieldsDto>('read_receipt', { path });
 }
 
+/** Compress and store the receipt photo next to its saved transaction. */
+export async function saveReceiptImage(input: {
+  transactionId: string;
+  sourcePath: string;
+}): Promise<{ width: number; height: number; byteSize: number }> {
+  return call<{ width: number; height: number; byteSize: number }>('save_receipt_image', input);
+}
+
+/** Data URL of the stored compressed receipt image, or null when none. */
+export async function readReceiptImage(transactionId: string): Promise<string | null> {
+  return call<string | null>('read_receipt_image', { transactionId });
+}
+
 export async function ocrStatus(): Promise<OcrStatusDto> {
   return call<OcrStatusDto>('ocr_status');
 }

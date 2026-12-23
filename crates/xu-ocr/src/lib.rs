@@ -22,6 +22,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
+pub mod receipt_image;
 pub mod tesseract;
 
 #[cfg(windows)]

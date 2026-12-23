@@ -37,7 +37,7 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
 | UI Tauri 2 + SvelteKit | Xong khung + 6 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê, Cài đặt); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
-| OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline, nhiều lượt tiền xử lý rồi gộp từng trường) + khu vực **kéo thả ảnh hóa đơn** (hoặc bấm chọn ảnh) trong màn Nhập tay; đọc chi tiết hóa đơn điện tử (người bán, ngày, số hóa đơn, bảng hàng hóa, VAT, tổng tiền) và lưu kèm giao dịch. Windows không có gói OCR tiếng Việt nên mặc định dùng `en-US`, dấu có thể sai — có **gói Tesseract tiếng Việt tuỳ chọn**, cài/gỡ riêng ở màn Cài đặt (không kèm bộ cài) |
+| OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline, nhiều lượt tiền xử lý rồi gộp từng trường) + khu vực **kéo thả ảnh hóa đơn** (hoặc bấm chọn ảnh) trong màn Nhập tay; đọc chi tiết hóa đơn điện tử (người bán, ngày, số hóa đơn, bảng hàng hóa, VAT, tổng tiền) và lưu kèm giao dịch. Lưu **ảnh hóa đơn nén WebP** (≤1600 px, ≤300 KB) trong DB (schema v5, `receipt_images`) để xem lại ở chi tiết giao dịch. Windows không có gói OCR tiếng Việt nên mặc định dùng `en-US`, dấu có thể sai — có **thư viện/gói Tesseract tiếng Việt tuỳ chọn**, cài/gỡ riêng ở màn Cài đặt (không kèm bộ cài, không tự tải) |
 | Dán tin nhắn/thông báo ngân hàng → gợi ý giao dịch (1 tin hoặc nhiều tin) | Xong parser heuristic + nút "Phân tích tin nhắn" trong màn Nhập tay; nhiều tin có bảng xem trước + nhập hàng loạt; CLI `xu parse-notification [--batch]` |
 | IMAP/OAuth, PDF, MoMo export, parser sao kê thật | Chưa (xem [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md)) |
 
@@ -156,9 +156,23 @@ các dòng đã import bị đứt. Lệnh CLI tương ứng: `xu checkpoint add
 `xu report drift` (in cùng chi tiết).
 
 **OCR hóa đơn**: engine [`crates/xu-ocr`](crates/xu-ocr) dùng `Windows.Media.Ocr`
-có sẵn trong Windows 10/11 — không tải model, không gửi ảnh lên mạng. Nút **Đọc
-hóa đơn từ ảnh** ở màn Nhập tay điền người bán, ngày, tổng tiền, số hóa đơn,
-VAT; luôn hiện văn bản OCR thô để đối chiếu trước khi lưu.
+có sẵn trong Windows 10/11 — không tải model, không gửi ảnh lên mạng. Khung
+**Kéo thả ảnh hóa đơn vào đây** (hoặc bấm chọn ảnh) ở màn Nhập tay điền người
+bán, ngày, tổng tiền, số hóa đơn, VAT và **lưu toàn bộ dòng hàng/chi tiết** kèm
+giao dịch; luôn hiện văn bản OCR thô để đối chiếu trước khi lưu. Khi lưu giao
+dịch từ ảnh, app nén ảnh sang **WebP lossy ≤1600 px, ≤300 KB** và lưu trong DB
+(bảng `receipt_images`, schema v5) để xem lại ở chi tiết giao dịch (nút *Xem ảnh
+hóa đơn gốc*); ảnh gốc trên đĩa không bị sửa, nếu ảnh quá lớn không lưu được thì
+giao dịch vẫn lưu và có thông báo. Khi Windows OCR không có engine `vi*`, app bỏ
+dấu tiếng Việt đúng chuẩn (`Kem đánh răng` → `kem danh rang`) và nhận đúng đơn
+vị khối lượng/SL (`kg`, `g`, `ml`, `l`, `chai`, `gói`, `hộp`…) để tránh ký tự rác
+và không nhầm số lượng thành tiền.
+
+**Giao dịch đã duyệt nhưng chưa phân loại**: màn **Chờ duyệt** có panel
+*Đã duyệt nhưng chưa phân loại* (gồm cả loại cá nhân/doanh nghiệp lẫn danh mục,
+kể cả giao dịch đã duyệt từ trước); Tổng quan và Báo cáo có link *Phân loại ngay
+→* khi bucket "Chưa phân loại" còn tiền. Có thể gỡ gán loại/danh mục để đưa về
+chưa phân loại.
 
 **OCR tiếng Việt (tuỳ chọn)**: Microsoft **không phát hành gói OCR `vi-VN`** cho
 Windows (bảng FOD chính thức không có tiếng Việt; Settings → Tiếng Việt →
@@ -166,10 +180,13 @@ Language options cũng không hiện mục OCR), nên mặc định engine dùng
 đọc số/ngày tốt nhưng **dấu tiếng Việt có thể sai**. Muốn đọc dấu chính xác, cài
 **gói Tesseract tuỳ chọn** — không kèm trong bộ cài, không tự tải, gỡ riêng được:
 
-- Màn **Cài đặt** → *OCR tiếng Việt (tuỳ chọn)*: chọn file `flowly-ocr-vi.zip` để
-  cài vào `%APPDATA%\xu\ocr\tesseract`, bấm **Gỡ gói OCR của Flowly** để xoá
-  riêng; hoặc tự cài Tesseract + `vie.traineddata` lên máy — app tự nhận
-  (`Program Files`, `LocalAppData`, `PATH`, hoặc `XU_TESSERACT_DIR`).
+- Màn **Cài đặt** → *OCR tiếng Việt (tuỳ chọn)*: **thư viện gói** cục bộ ở
+  `%APPDATA%\xu\ocr\library` (danh mục gợi ý Tesseract + `vie` `tessdata_fast` /
+  `tessdata_best`, Apache-2.0, kèm cài `flowly-ocr-vi.zip` / gói tự tạo; không tự
+  tải), hoặc chọn file `.zip` bất kỳ để cài vào `%APPDATA%\xu\ocr\tesseract`, bấm
+  **Gỡ gói OCR của Flowly** để xoá riêng; hoặc tự cài Tesseract +
+  `vie.traineddata` lên máy — app tự nhận (`Program Files`, `LocalAppData`, `PATH`,
+  hoặc `XU_TESSERACT_DIR`).
 - CLI: `xu ocr --languages`, `xu ocr --install-pack <zip>`, `xu ocr --remove-pack`.
 - Chi tiết, cách tạo gói và giấy phép: [`docs/ocr-pack.md`](docs/ocr-pack.md).
   Khi Tesseract lỗi hoặc thiếu `vie`, app tự quay về Windows OCR kèm cảnh báo.
@@ -343,6 +360,8 @@ Chi tiết: [`docs/threat-model.md`](docs/threat-model.md).
 - [`docs/schema.sql`](docs/schema.sql) — schema P0 đã freeze
 - [`docs/schema-v2.sql`](docs/schema-v2.sql) — migration 2: `scope` + trường kế toán
 - [`docs/schema-v3.sql`](docs/schema-v3.sql) — migration 3: đa tiền tệ, quy đổi VND, tỷ giá snapshot
+- [`docs/schema-v4.sql`](docs/schema-v4.sql) — migration 4: `transactions.details_json` (chi tiết hóa đơn/tin nhắn)
+- [`docs/schema-v5.sql`](docs/schema-v5.sql) — migration 5: `receipt_images` (ảnh hóa đơn WebP nén, lưu trong DB)
 - [`docs/phase-0-source-matrix.md`](docs/phase-0-source-matrix.md) — nguồn dữ liệu & mẫu cần
 - [`docs/data-samples/README.md`](docs/data-samples/README.md) — cách cấp email/sao kê/MoMo và map thẻ
 - [`docs/phase-0-decision-log.md`](docs/phase-0-decision-log.md) — quyết định kỹ thuật

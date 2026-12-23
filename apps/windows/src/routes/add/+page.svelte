@@ -11,7 +11,8 @@
     listTransactions,
     parseNotifications,
     pickFile,
-    readReceipt
+    readReceipt,
+    saveReceiptImage
   } from '$lib/backend';
   import DateField from '$lib/DateField.svelte';
   import TxnDetails from '$lib/TxnDetails.svelte';
@@ -71,6 +72,9 @@
    * be saved with the next transaction (kept even if the user edits fields). */
   let attachedDetails = $state<TransactionDetails | null>(null);
   let attachedCurrency = $state('VND');
+  /** Source image of the scanned receipt, compressed and stored when the
+   * transaction is saved (null for pasted notifications/manual input). */
+  let attachedImagePath = $state<string | null>(null);
   let pasteText = $state('');
   let pasteBusy = $state(false);
   let pasteWarnings = $state<string[]>([]);
@@ -101,6 +105,7 @@
     status: 'pending' | 'confirmed';
     attachedDetails: TransactionDetails | null;
     attachedCurrency: string;
+    attachedImagePath: string | null;
   };
 
   function allowedCurrencies(account?: AccountDto): string[] {
@@ -313,7 +318,8 @@
         reimbursable,
         status,
         attachedDetails,
-        attachedCurrency
+        attachedCurrency,
+        attachedImagePath
       };
       const txn = await addTransaction({
         accountId,
@@ -335,7 +341,19 @@
         txn.status === 'pending' ? 'chờ duyệt' : 'đã duyệt',
         txn.scope === 'business' ? 'chi phí doanh nghiệp' : txn.scope === 'personal' ? 'cá nhân' : null
       ].filter(Boolean);
-      notice = `Đã lưu ${formatDual(txn.amountMinor, txn.currency, txn.baseAmountMinor)} — ${tags.join(', ')}.`;
+      let imageNote = '';
+      if (attachedImagePath) {
+        try {
+          const image = await saveReceiptImage({
+            transactionId: txn.id,
+            sourcePath: attachedImagePath
+          });
+          imageNote = ` Đã lưu kèm ảnh hóa đơn (${Math.max(1, Math.round(image.byteSize / 1024))} KB).`;
+        } catch (err) {
+          imageNote = ` Chưa lưu được ảnh hóa đơn: ${message(err)}`;
+        }
+      }
+      notice = `Đã lưu ${formatDual(txn.amountMinor, txn.currency, txn.baseAmountMinor)} — ${tags.join(', ')}.${imageNote}`;
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('xu-last-account', accountId);
       }
@@ -360,6 +378,7 @@
       ocrLanguage = null;
       attachedDetails = null;
       attachedCurrency = 'VND';
+      attachedImagePath = null;
       pasteWarnings = [];
     } catch (err) {
       error = message(err);
@@ -394,6 +413,7 @@
       status = s.status;
       attachedDetails = s.attachedDetails;
       attachedCurrency = s.attachedCurrency;
+      attachedImagePath = s.attachedImagePath;
       lastSaved = null;
       clearDuplicateHint();
       clearOcrState();
@@ -593,9 +613,11 @@
       clearOcrState();
       attachedDetails = null;
       attachedCurrency = 'VND';
+      attachedImagePath = null;
       const fields = await readReceipt(file);
       attachedDetails = receiptDetails(fields);
       attachedCurrency = fields.currency || 'VND';
+      attachedImagePath = file;
       if (fields.seller) {
         note = fields.seller;
         if (scope === 'business') businessParty = fields.seller;
@@ -634,6 +656,7 @@
       clearOcrState();
       attachedDetails = null;
       attachedCurrency = 'VND';
+      attachedImagePath = null;
       error = message(err);
     } finally {
       ocrBusy = false;
@@ -654,6 +677,7 @@
     pasteWarnings = [];
     attachedDetails = null;
     attachedCurrency = 'VND';
+    attachedImagePath = null;
     if (!isTauri) {
       error = 'Chế độ xem trước: phân tích tin nhắn cần app Tauri.';
       return;
@@ -1235,6 +1259,9 @@
           {attachedDetails.kind === 'receipt'
             ? 'Nội dung hóa đơn sẽ lưu kèm giao dịch:'
             : 'Nội dung tin nhắn sẽ lưu kèm giao dịch:'}
+          {#if attachedImagePath}
+            <br />Ảnh hóa đơn sẽ được nén WebP (tối đa 1600 px, ≤ 300 KB) và lưu kèm để xem lại; ảnh gốc không bị sửa.
+          {/if}
         </div>
         <TxnDetails
           details={attachedDetails}

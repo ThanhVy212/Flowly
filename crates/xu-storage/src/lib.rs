@@ -16,7 +16,7 @@ pub use error::{Result, StorageError};
 pub use repo::{
     Category, ImportBatch, InsertOutcome, Ledger, NewAccount, NewCheckpoint, NewImportBatch,
     NewImportProfile, NewRawEvent, NewSourceProfile, NewTransaction, ParseState, ParseStatus,
-    SourceProfile, TxnQuery,
+    ReceiptImage, ReceiptImageInfo, SourceProfile, TxnQuery,
 };
 
 pub use xu_domain::account::{Account, AccountType};
@@ -582,5 +582,57 @@ mod tests {
         db.set_transaction_category(approved_missing_category.id, category.id)
             .unwrap();
         assert!(db.list_confirmed_unclassified(ledger, 100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stores_receipt_image_for_live_transaction() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(ledger, NewAccount::new("MB", AccountType::Bank, "VND"))
+            .unwrap();
+        let txn = db
+            .create_transaction(ledger, NewTransaction::new(account.id, -20_000))
+            .unwrap();
+        let other = db
+            .create_transaction(ledger, NewTransaction::new(account.id, -30_000))
+            .unwrap();
+        assert!(db
+            .get_receipt_image(ledger, txn.id)
+            .unwrap()
+            .is_none());
+
+        let bytes = b"RIFF....WEBPtest-bytes";
+        let info = db
+            .create_receipt_image(ledger, txn.id, "image/webp", 400, 300, bytes)
+            .unwrap();
+        assert_eq!(info.transaction_id, txn.id);
+        assert_eq!(info.byte_size, bytes.len() as i64);
+
+        let stored = db.get_receipt_image(ledger, txn.id).unwrap().unwrap();
+        assert_eq!(stored.info.id, info.id);
+        assert_eq!(stored.info.width, 400);
+        assert_eq!(stored.info.height, 300);
+        assert_eq!(stored.info.mime, "image/webp");
+        assert_eq!(stored.data, bytes);
+
+        let ids = db.receipt_image_transaction_ids(ledger).unwrap();
+        assert!(ids.contains(&txn.id));
+        assert!(!ids.contains(&other.id));
+
+        // Unknown transaction and unknown ledger are rejected.
+        assert!(db
+            .create_receipt_image(ledger, uuid::Uuid::now_v7(), "image/webp", 1, 1, bytes)
+            .is_err());
+        let other_ledger = db.create_ledger("Sổ khác", "VND").unwrap().id;
+        assert!(db
+            .create_receipt_image(other_ledger, txn.id, "image/webp", 1, 1, bytes)
+            .is_err());
+
+        // Soft-deleted transactions cannot take new images; existing lookup stays scoped.
+        db.soft_delete_transaction(txn.id).unwrap();
+        assert!(db
+            .create_receipt_image(ledger, txn.id, "image/webp", 1, 1, bytes)
+            .is_err());
     }
 }

@@ -39,6 +39,7 @@ pub const TABLES: &[&str] = &[
     "transaction_tags",
     "debt_payments",
     "attachments",
+    "receipt_images",
     "fx_rates",
     "op_log",
 ];
