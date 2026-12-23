@@ -108,16 +108,55 @@ pub fn read_receipt(path: &Path) -> Result<ReceiptFields> {
 #[cfg(windows)]
 fn read_receipt_windows(path: &Path) -> Result<ReceiptFields> {
     let (texts, language) = win::recognize_passes(path)?;
-    let mut fields = fuse_receipt_texts(&texts);
-    fields.engine_language = language;
+    let mut fields = fuse_windows_passes(texts, language);
     if let Some(lang) = &fields.engine_language {
         if !lang.to_ascii_lowercase().starts_with("vi") {
             fields.warnings.push(format!(
-                "Windows OCR không có gói tiếng Việt; đang dùng {lang}. Số/ngày có thể đọc được nhưng dấu tiếng Việt có thể sai — hãy kiểm tra và sửa tay, hoặc cài gói OCR tiếng Việt (Tesseract) trong Cài đặt."
+                "Windows OCR không có gói tiếng Việt; đang dùng {lang}. Đã bỏ dấu tiếng Việt để tránh ký tự rác — hãy kiểm tra và sửa tay, hoặc cài gói OCR tiếng Việt (Tesseract) trong Cài đặt."
             ));
         }
     }
     Ok(fields)
+}
+
+/// Fuse Windows OCR passes into one receipt parse. When the engine is not
+/// Vietnamese (`en-US`, `zh-Hans-CN`, ...), diacritics are stripped from the
+/// raw passes **before** parsing: Windows OCR guesses accents randomly
+/// (`cåp`, `PIIÅN`, `Téag`), and plain ASCII Vietnamese is honest in the form.
+/// A real `vi-VN` pass keeps its diacritics.
+fn fuse_windows_passes(texts: Vec<String>, language: Option<String>) -> ReceiptFields {
+    let vietnamese = language
+        .as_deref()
+        .is_some_and(|lang| lang.to_ascii_lowercase().starts_with("vi"));
+    let texts: Vec<String> = if vietnamese {
+        texts
+    } else {
+        texts.iter().map(|text| deaccent_vietnamese(text)).collect()
+    };
+    let mut fields = fuse_receipt_texts(&texts);
+    fields.engine_language = language;
+    fields
+}
+
+/// Remove Vietnamese diacritics while keeping the base letters:
+/// `"Kem đánh răng"` → `"Kem danh rang"`, `"hành lá ngò gai"` → `"hanh la ngo gai"`.
+/// `đ`/`Đ` are standalone letters (NFD does not decompose them) so they are
+/// mapped explicitly; `ð`/`Ð` cover a common OCR stand-in. Combining marks are
+/// dropped after NFD, which also cleans stray accents from non-Vietnamese
+/// letters (å→a, é→e, ö→o). U+FFFD replacement glyphs are dropped.
+pub fn deaccent_vietnamese(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.nfd() {
+        if unicode_normalization::char::is_combining_mark(ch) || ch == '\u{fffd}' {
+            continue;
+        }
+        match ch {
+            'đ' | 'ð' => out.push('d'),
+            'Đ' | 'Ð' => out.push('D'),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 #[cfg(not(windows))]
@@ -1977,22 +2016,83 @@ fn time_like_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\b\d{1,2}\s*:\s*\d{2}\b").expect("item time regex"))
 }
 
+/// Count/weight units printed directly after a quantity (glued or spaced):
+/// `1,500 kg`, `500g`, `2 chai`, `1 l`. A number followed by one of these is a
+/// quantity even when its value falls in the VND money range (`1,500` would
+/// otherwise be read as 1.500 đồng and steal a price column).
+fn quantity_unit_after(text: &str) -> bool {
+    let rest = text.trim_start();
+    let run: String = rest
+        .chars()
+        .take_while(|ch| ch.is_alphabetic())
+        .take(8)
+        .collect();
+    if run.is_empty() {
+        return false;
+    }
+    is_quantity_unit(&fold(&run))
+}
+
+/// Same for unit-before-quantity tables (`... | kg | 1,500 | 500.000`).
+fn quantity_unit_before(text: &str) -> bool {
+    let trimmed = text.trim_end().trim_end_matches(['|', ';']).trim_end();
+    let Some(start) = trimmed
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_alphabetic())
+        .map(|(index, _)| index)
+        .last()
+    else {
+        return false;
+    };
+    // `1,500kg 500.000`: the unit belongs to the number before it, it is not
+    // a unit column introducing `500.000`.
+    if start > 0
+        && trimmed[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_alphanumeric())
+    {
+        return false;
+    }
+    let run = &trimmed[start..];
+    run.chars().count() <= 8 && is_quantity_unit(&fold(run))
+}
+
+fn is_quantity_unit(folded: &str) -> bool {
+    const UNITS: &[&str] = &[
+        "KG", "G", "GR", "GAM", "GRAM", "ML", "L", "LIT", "CHAI", "GOI", "HOP", "CAI",
+        "CHIEC", "PHAN", "SUAT", "LY", "BO", "QUA", "CU", "TUI", "BAO", "THUNG", "VI",
+        "VIEN", "MIENG", "ONG", "XO", "BICH", "HU", "LOC", "CON", "CAY", "SET", "PCS",
+        "BOX", "PACK", "CAN", "KHAY", "HOM", "COMBO", "DIA", "TO", "BAT",
+    ];
+    let singular = folded.strip_suffix('S').unwrap_or(folded);
+    UNITS.iter().any(|unit| *unit == folded || *unit == singular)
+}
+
+fn is_currency_suffix(folded: &str) -> bool {
+    ["VND", "USD", "CNY", "DONG", "DD", "D"]
+        .iter()
+        .any(|suffix| folded == *suffix)
+}
+
 fn plausible_number_token(text: &str, start: usize, end: usize) -> bool {
     if text[..start]
         .chars()
         .next_back()
-        .is_some_and(|ch| ch.is_ascii_alphabetic())
+        .is_some_and(|ch| ch.is_alphabetic())
     {
         return false;
     }
     if let Some(after) = text[end..].chars().next() {
-        if after.is_ascii_alphabetic() {
-            let rest: String = text[end..].chars().take(4).collect();
-            let upper = rest.to_ascii_uppercase();
-            if !["VND", "USD", "CNY", "DONG", "DD"]
-                .iter()
-                .any(|suffix| upper.starts_with(suffix))
-            {
+        if after.is_alphabetic() {
+            let run: String = text[end..]
+                .chars()
+                .take_while(|ch| ch.is_alphabetic())
+                .take(8)
+                .collect();
+            let folded = fold(&run);
+            if !is_currency_suffix(&folded) && !is_quantity_unit(&folded) && folded != "X" {
                 return false;
             }
         }
@@ -2173,7 +2273,10 @@ fn parse_item_line(line: &str, currency: &str, in_items: bool) -> Option<Receipt
         let Some(value) = parse_number_for(&raw, currency) else {
             continue;
         };
-        let is_money = value > 0 && range.contains(&value);
+        let followed_by_unit = quantity_unit_after(&normalized[found.end()..]);
+        let preceded_by_unit = quantity_unit_before(&normalized[..found.start()]);
+        let is_money =
+            value > 0 && range.contains(&value) && !followed_by_unit && !preceded_by_unit;
         tokens.push(ItemToken {
             raw,
             start: found.start(),
@@ -3061,5 +3164,108 @@ Tong: 125.000
             "{:?}",
             fields.warnings
         );
+    }
+
+    #[test]
+    fn strips_vietnamese_diacritics_when_engine_is_not_vietnamese() {
+        assert_eq!(deaccent_vietnamese("Kem đánh răng"), "Kem danh rang");
+        assert_eq!(deaccent_vietnamese("hành lá ngò gai"), "hanh la ngo gai");
+        assert_eq!(deaccent_vietnamese("ĐƯỜNG"), "DUONG");
+        assert_eq!(deaccent_vietnamese("Cåp\u{fffd}"), "Cap");
+
+        // Windows OCR with en-US guesses accents randomly; the raw passes are
+        // deaccented before parsing so the form holds plain ASCII Vietnamese.
+        let passes = vec![
+            "CÔNG TY TNHH Du Lịch và Dịch Vụ Gia Nguyễn\n"
+                .to_string()
+                + "HÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày 06 tháng 12 năm 2021\n"
+                + "Tên hàng hóa dịch vụ Đơn vị tính Số lượng Đơn giá Thành tiền\n"
+                + "Kem đánh răng Hộp 2 25.000đ 50.000đ\n"
+                + "Tổng cộng tiền thanh toán: 50.000\n",
+            "CÔNG TY TNHH Du Lịch và Dịch Vụ Gia Nguyễn\n"
+                .to_string()
+                + "HÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày 06 tháng 12 năm 2021\n"
+                + "Kem đánh răng Hộp 2 25.000đ 50.000đ\n"
+                + "Tổng cộng tiền thanh toán: 50.000\n",
+        ];
+        let fields = fuse_windows_passes(passes, Some("en-US".into()));
+        let ocr_output = format!("{:?}{:?}{}", fields.seller, fields.items, fields.raw_text);
+        assert!(
+            !ocr_output.chars().any(|ch| !ch.is_ascii()),
+            "expected ASCII OCR text without stray accents: {ocr_output}"
+        );
+        assert_eq!(fields.engine_language.as_deref(), Some("en-US"));
+        assert_eq!(
+            fields.seller.as_deref(),
+            Some("CONG TY TNHH Du Lich va Dich Vu Gia Nguyen")
+        );
+        assert_eq!(fields.date.as_deref(), Some("2021-12-06"));
+        assert_eq!(fields.total_minor, Some(50_000));
+        let item = fields.items.first().expect("one item");
+        assert!(item.name.contains("Kem danh rang"), "{item:?}");
+        assert_eq!(item.quantity.as_deref(), Some("2"));
+        assert_eq!(item.unit_price_minor, Some(25_000));
+        assert_eq!(item.amount_minor, Some(50_000));
+
+        // A real vi-VN engine keeps its diacritics untouched.
+        let fields = fuse_windows_passes(
+            vec![
+                "CỬA HÀNG MINI MART\nNgày: 14/08/2019\nHóa đơn bán hàng\nTổng: 20.000\n".to_string(),
+                "CỬA HÀNG MINI MART\nNgày: 14/08/2019\nHóa đơn bán hàng\nTổng: 20.000\n".to_string(),
+            ],
+            Some("vi-VN".into()),
+        );
+        assert_eq!(fields.seller.as_deref(), Some("CỬA HÀNG MINI MART"));
+    }
+
+    #[test]
+    fn reads_weights_and_quantities_with_units() {
+        // 1,500 kg is a weight (1.5 kg) even though 1500 would fall inside
+        // the VND amount range and could steal the unit-price column.
+        let text = "\
+CHỢ CÁ
+Ngày: 01/02/2026
+Tên hàng hóa dịch vụ Don vi tinh So luong Don gia Thanh tien
+Cá hồi | kg | 1,500 | 500.000 | 750.000
+Tôm sú | kg | 0,914 | 300.000 | 274.200
+Rau cải | bó | 2 | 15.000 | 30.000
+Tổng: 1.054.200
+";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.total_minor, Some(1_054_200));
+        assert_eq!(fields.items.len(), 3, "{:?}", fields.items);
+        let fish = &fields.items[0];
+        assert!(fish.name.contains("Cá hồi"), "{fish:?}");
+        assert_eq!(fish.quantity.as_deref(), Some("1,500"));
+        assert_eq!(fish.unit_price_minor, Some(500_000));
+        assert_eq!(fish.amount_minor, Some(750_000));
+        let shrimp = &fields.items[1];
+        assert_eq!(shrimp.quantity.as_deref(), Some("0,914"));
+        assert_eq!(shrimp.unit_price_minor, Some(300_000));
+        assert_eq!(shrimp.amount_minor, Some(274_200));
+        let greens = &fields.items[2];
+        assert_eq!(greens.quantity.as_deref(), Some("2"));
+        assert_eq!(greens.unit_price_minor, Some(15_000));
+        assert_eq!(greens.amount_minor, Some(30_000));
+
+        // Units glued to the number and plain-ASCII "d" for đồng (after
+        // deaccenting) must still parse as counts/amounts.
+        let text = "\
+CỬA HÀNG THỰC PHẨM
+Ngày: 01/02/2026
+Mặt hàng SL Giá T.Tiền
+Cá hồi 1,500kg 500.000d 750.000d
+Sữa 2x 20.000 40.000
+Tổng: 790.000d
+";
+        let fields = parse_receipt_text(&deaccent_vietnamese(text));
+        assert_eq!(fields.total_minor, Some(790_000));
+        assert_eq!(fields.items.len(), 2, "{:?}", fields.items);
+        assert_eq!(fields.items[0].quantity.as_deref(), Some("1,500"));
+        assert_eq!(fields.items[0].unit_price_minor, Some(500_000));
+        assert_eq!(fields.items[0].amount_minor, Some(750_000));
+        assert_eq!(fields.items[1].quantity.as_deref(), Some("2"));
+        assert_eq!(fields.items[1].unit_price_minor, Some(20_000));
+        assert_eq!(fields.items[1].amount_minor, Some(40_000));
     }
 }

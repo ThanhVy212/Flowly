@@ -70,6 +70,11 @@ export async function listPending(limit = 200): Promise<TxnDto[]> {
   return call<TxnDto[]>('list_pending', { limit });
 }
 
+export async function listUnclassified(limit = 200): Promise<TxnDto[]> {
+  if (!isTauri) return demo.demoUnclassified();
+  return call<TxnDto[]>('list_unclassified', { limit });
+}
+
 export async function listAccounts(): Promise<AccountDto[]> {
   if (!isTauri) return demo.demoAccounts();
   return call<AccountDto[]>('list_accounts');

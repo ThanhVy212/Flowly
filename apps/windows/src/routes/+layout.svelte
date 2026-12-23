@@ -22,7 +22,7 @@
     },
     {
       href: '/pending',
-      label: 'Chờ duyệt',
+      label: 'Duyệt & phân loại',
       icon: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.6V12l3 1.8"/>'
     },
     {

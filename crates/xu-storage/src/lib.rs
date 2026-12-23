@@ -501,4 +501,86 @@ mod tests {
         assert!(raw.contains("HÓA ĐƠN"), "{raw}");
         assert!(raw.contains("TK 1234"), "{raw}");
     }
+
+    #[test]
+    fn confirmed_unclassified_expenses_stay_reachable_for_classification() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(ledger, NewAccount::new("MB", AccountType::Bank, "VND"))
+            .unwrap();
+
+        let pending = db
+            .create_transaction(ledger, NewTransaction::new(account.id, -10_000))
+            .unwrap();
+        let approved_unclassified = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, -20_000).status(Status::Confirmed),
+            )
+            .unwrap();
+        let category = db.find_category(ledger, "Grab/Taxi").unwrap().unwrap();
+        let approved_personal = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, -30_000)
+                    .status(Status::Confirmed)
+                    .scope(ExpenseScope::Personal)
+                    .category(category.id),
+            )
+            .unwrap();
+        let approved_missing_category = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, -35_000)
+                    .status(Status::Confirmed)
+                    .scope(ExpenseScope::Business),
+            )
+            .unwrap();
+        let approved_income = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, 50_000).status(Status::Confirmed),
+            )
+            .unwrap();
+        let deleted = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account.id, -40_000).status(Status::Confirmed),
+            )
+            .unwrap();
+        db.soft_delete_transaction(deleted.id).unwrap();
+
+        // Pending rows belong to the pending list, not the confirmed bucket.
+        let ids = |rows: Vec<Transaction>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(db.list_confirmed_unclassified(ledger, 100).unwrap()),
+            vec![approved_unclassified.id, approved_missing_category.id]
+        );
+
+        db.confirm_transactions(&[pending.id]).unwrap();
+        let listed = ids(db.list_confirmed_unclassified(ledger, 100).unwrap());
+        assert_eq!(listed.len(), 3);
+        assert!(listed[..2].contains(&pending.id));
+        assert!(listed[..2].contains(&approved_unclassified.id));
+        assert_eq!(listed[2], approved_missing_category.id);
+        assert!(!listed.contains(&approved_personal.id));
+        assert!(!listed.contains(&approved_income.id));
+        assert!(!listed.contains(&deleted.id));
+
+        // Classifying after approval removes the row from the bucket.
+        db.set_transaction_scope(pending.id, Some(ExpenseScope::Business))
+            .unwrap();
+        assert!(ids(db.list_confirmed_unclassified(ledger, 100).unwrap()).contains(&pending.id));
+        db.set_transaction_category(pending.id, category.id).unwrap();
+        assert!(!ids(db.list_confirmed_unclassified(ledger, 100).unwrap()).contains(&pending.id));
+
+        db.set_transaction_scope(approved_unclassified.id, Some(ExpenseScope::Personal))
+            .unwrap();
+        db.set_transaction_category(approved_unclassified.id, category.id)
+            .unwrap();
+        db.set_transaction_category(approved_missing_category.id, category.id)
+            .unwrap();
+        assert!(db.list_confirmed_unclassified(ledger, 100).unwrap().is_empty());
+    }
 }

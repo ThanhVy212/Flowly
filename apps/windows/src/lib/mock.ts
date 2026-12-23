@@ -326,6 +326,12 @@ export function demoPending(): TxnDto[] {
   return txns.filter((t) => t.status === 'pending');
 }
 
+export function demoUnclassified(): TxnDto[] {
+  return txns.filter(
+    (t) => t.status === 'confirmed' && t.amountMinor < 0 && t.scope === null
+  );
+}
+
 export function demoCategories(): CategoryDto[] {
   return categories;
 }

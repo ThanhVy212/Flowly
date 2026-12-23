@@ -250,7 +250,7 @@
         <div class="value">{formatMoney(totals.unclassified, currency)}</div>
         <div class="note">
           {#if totals.unclassified > 0}
-            <a href="/pending">Phân loại ngay →</a>
+            <a href="/pending#unclassified">Phân loại ngay →</a>
           {:else}
             Đã phân loại hết
           {/if}
@@ -347,7 +347,7 @@
   {:else if !business || business.rowCount === 0}
     <div class="empty">
       Chưa có khoản chi doanh nghiệp nào trong tháng {businessMonth}. Đánh dấu giao dịch là
-      “Doanh nghiệp” khi nhập hoặc ở trang Chờ duyệt.
+      “Doanh nghiệp” khi nhập hoặc ở trang Duyệt &amp; phân loại.
     </div>
   {:else}
     <div class="stat-row" style="margin-bottom:16px">

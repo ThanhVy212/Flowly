@@ -870,6 +870,17 @@ fn list_pending(
 }
 
 #[tauri::command]
+fn list_unclassified(
+    state: State<'_, AppState>,
+    limit: u32,
+) -> std::result::Result<Vec<TxnDto>, String> {
+    with_db(&state, |db, ledger, _| {
+        let txns = db.list_confirmed_unclassified(ledger.id, limit.clamp(1, 500))?;
+        txn_dtos(db, ledger.id, &txns)
+    })
+}
+
+#[tauri::command]
 fn confirm_transactions(
     state: State<'_, AppState>,
     ids: Vec<String>,
@@ -1455,6 +1466,7 @@ pub fn run() {
             latest_fx_rate,
             list_transactions,
             list_pending,
+            list_unclassified,
             confirm_transactions,
             delete_transaction,
             set_transaction_category,

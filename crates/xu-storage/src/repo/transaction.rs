@@ -505,6 +505,37 @@ impl Db {
         )
     }
 
+    /// Confirmed expenses still missing a personal/business scope (the
+    /// analytics "Chưa phân loại" bucket) or a category. They already affect
+    /// balances/reports, so they must stay reachable for classification after
+    /// approval. Scope-less rows sort first because they drive the report
+    /// total.
+    pub fn list_confirmed_unclassified(
+        &self,
+        ledger_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<Transaction>> {
+        let sql = format!(
+            "SELECT {TXN_COLS} FROM transactions
+             WHERE ledger_id = ?1
+               AND status = 'confirmed'
+               AND deleted_at IS NULL
+               AND merged_into_id IS NULL
+               AND transfer_group_id IS NULL
+               AND base_amount_minor < 0
+               AND (scope IS NULL OR category_id IS NULL)
+             ORDER BY (scope IS NULL) DESC, occurred_at DESC, id DESC
+             LIMIT ?2"
+        );
+        let limit = if limit == 0 { 500 } else { limit } as i64;
+        let mut stmt = self.conn().prepare(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params![ledger_id.to_string(), limit],
+            map_transaction,
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     pub fn pending_count(&self, ledger_id: Uuid) -> Result<i64> {
         Ok(self.conn().query_row(
             "SELECT count(*) FROM transactions

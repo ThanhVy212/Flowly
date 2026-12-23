@@ -6,6 +6,7 @@
     isTauri,
     listCategories,
     listPending,
+    listUnclassified,
     setTransactionCategory,
     setTransactionScope
   } from '$lib/backend';
@@ -15,6 +16,7 @@
   import type { CategoryDto, TxnDto } from '$lib/types';
 
   let pending = $state<TxnDto[]>([]);
+  let unclassified = $state<TxnDto[]>([]);
   let categories = $state<CategoryDto[]>([]);
   let selected = $state<string[]>([]);
   let loading = $state(true);
@@ -26,7 +28,11 @@
     loading = true;
     error = null;
     try {
-      [pending, categories] = await Promise.all([listPending(500), listCategories()]);
+      [pending, unclassified, categories] = await Promise.all([
+        listPending(500),
+        listUnclassified(500),
+        listCategories()
+      ]);
       selected = selected.filter((id) => pending.some((txn) => txn.id === id));
     } catch (err) {
       error = message(err);
@@ -90,6 +96,7 @@
       await setTransactionCategory(id, categoryId);
       notice = 'Đã gán danh mục.';
       await load();
+      await app.refreshStatus();
     } catch (err) {
       error = message(err);
     } finally {
@@ -128,9 +135,10 @@
 <section class="panel">
   <div class="row-flex" style="justify-content:space-between">
     <div>
-      <h2>Duyệt giao dịch</h2>
+      <h2>Duyệt &amp; phân loại giao dịch</h2>
       <div class="sub">
         Giao dịch chờ duyệt không ảnh hưởng số dư. Kiểm tra rồi duyệt để tính vào báo cáo.
+        Khoản chi đã duyệt mà chưa gán loại hoặc danh mục nằm ở mục bên dưới.
       </div>
     </div>
     <div class="row-flex">
@@ -233,6 +241,99 @@
                   Xoá
                 </button>
               </div>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+</section>
+
+<section class="panel" id="unclassified">
+  <div class="row-flex" style="justify-content:space-between">
+    <div>
+      <h2>Đã duyệt nhưng chưa phân loại</h2>
+      <div class="sub">
+        Khoản chi đã duyệt chưa gán Cá nhân/Doanh nghiệp (đang cộng vào “Chưa phân loại” trong
+        báo cáo) hoặc chưa có danh mục. Gán đủ cả hai để rời danh sách này.
+      </div>
+    </div>
+    <span class="badge pending">{unclassified.length} khoản</span>
+  </div>
+
+  {#if loading}
+    <div class="empty">Đang tải…</div>
+  {:else if unclassified.length === 0}
+    <div class="empty">Không còn khoản chi đã duyệt nào chưa phân loại. 🎉</div>
+  {:else}
+    <table>
+      <thead>
+        <tr>
+          <th>Ngày</th>
+          <th>Nội dung</th>
+          <th>Tài khoản</th>
+          <th class="num">Số tiền</th>
+          <th>Loại</th>
+          <th>Danh mục</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each unclassified as txn (txn.id)}
+          <tr>
+            <td class="muted nowrap">{formatDate(txn.occurredDate)}</td>
+            <td>
+              {txn.note || '(không ghi chú)'}
+              {#if txn.scope === 'business' && (txn.businessParty || txn.invoiceNumber)}
+                <div class="muted" style="font-size:11.5px">
+                  {txn.businessParty ?? ''}{txn.businessParty && txn.invoiceNumber ? ' · ' : ''}{txn.invoiceNumber
+                    ? `HĐ ${txn.invoiceNumber}`
+                    : ''}
+                </div>
+              {/if}
+              <TxnDetails details={txn.details} currency={txn.currency} />
+            </td>
+            <td class="muted">{txn.accountName}</td>
+            <td class="num" class:neg={txn.amountMinor < 0} class:pos={txn.amountMinor > 0}>
+              {formatDualSigned(txn.amountMinor, txn.currency, txn.baseAmountMinor)}
+            </td>
+            <td>
+              <select
+                value={txn.scope ?? ''}
+                onchange={(event) => {
+                  const target = event.currentTarget as HTMLSelectElement;
+                  const nextScope = target.value as '' | 'personal' | 'business';
+                  target.value = txn.scope ?? '';
+                  void assignScope(txn.id, nextScope);
+                }}
+                disabled={busy}
+              >
+                <option value="">Chưa loại</option>
+                <option value="personal">Cá nhân</option>
+                <option value="business">Doanh nghiệp</option>
+              </select>
+            </td>
+            <td>
+              <select
+                value=""
+                onchange={(event) => {
+                  const target = event.currentTarget as HTMLSelectElement;
+                  const selectedCategory = target.value;
+                  target.value = '';
+                  if (selectedCategory) void assignCategory(txn.id, selectedCategory);
+                }}
+                disabled={busy}
+              >
+                <option value="">{txn.category ?? 'Gán…'}</option>
+                {#each categories.filter((category) => category.name !== txn.category) as category (category.id)}
+                  <option value={category.id}>{category.name}</option>
+                {/each}
+              </select>
+            </td>
+            <td>
+              <button class="btn small danger" onclick={() => remove(txn.id)} disabled={busy}>
+                Xoá
+              </button>
             </td>
           </tr>
         {/each}

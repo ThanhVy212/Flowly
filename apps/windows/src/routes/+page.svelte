@@ -226,7 +226,7 @@
         </div>
         <div class="note">
           {#if summary.split.unclassifiedExpenseMinor > 0}
-            <a href="/pending">Phân loại ngay →</a>
+            <a href="/pending#unclassified">Phân loại ngay →</a>
           {:else}
             Đã phân loại hết
           {/if}
