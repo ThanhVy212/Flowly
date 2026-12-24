@@ -482,6 +482,62 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
 - Chưa làm: ký số kiểm tra nhà phát hành (dựa pinned SHA-256); cache tải lại
   để cài offline; mirror nội bộ.
 
+## D30. OCR hóa đơn: lọc số điện thoại/liên hệ và đối chiếu tổng tiền
+
+- **Yêu cầu người dùng**: OCR trên ảnh thật đang đọc số điện thoại
+  `ĐT: 0909.7979.01 - 0933.216.246` thành dòng hàng `OT` với giá
+  `909.797.901 đ` / `933.216.246 đ`; cần bộ lọc thông minh cho parser, đọc
+  đúng tổng/dòng hàng cho `.cafe PHƯƠNG` và `MOTA CAFE`. Ứng dụng vẫn hoàn
+  toàn offline (không gọi mạng lúc đọc ảnh).
+- **Tham khảo ngoài**: xem cách tiếp cận heuristic dòng + khóa nhãn của các
+  parser receipt phổ biến trên GitHub (ví dụ `ReceiptManager/receipt-parser-legacy`
+  — Python fuzzy/regex trên từng dòng OCR) chỉ để thiết kế thuật toán offline;
+  không thêm dependency, không gọi API/mạng từ ứng dụng.
+- **Lọc liên hệ/số điện thoại**: `looks_like_contact_line` +
+  `is_bare_phone_line` + `looks_like_phone_number` nhận nhãn `ĐT`/`DT` (kể cả
+  OCR `OT`), `SĐT`, `Điện thoại`, `Tel`, `Phone`, `Hotline`, `Fax`, `Wifi`,
+  `Pass Wifi`, `Mật khẩu`, `Địa chỉ`, `DC`, `Email`, `Website`, `Fanpage`, và
+  chuỗi số bắt đầu `0`/`+84`/`1900`/`1800` hoặc nhiều đoạn `-`/`/`/`,` đều là
+  số điện thoại. Nhãn ngắn `OT`/`DT` chỉ bị loại khi có dấu `:`/`-`/`/` hoặc
+  chuỗi số điện thoại để không nhầm từ sản phẩm sau khi bỏ dấu. Các hàm tách
+  tổng, VAT, số hóa đơn, ngày, người bán, giảm giá, làm tròn và dòng hàng đều
+  bỏ qua dòng liên hệ.
+- **Bộ lọc số tiền**: `is_plausible_money_token` loại token bắt đầu bằng `0`
+  (`0909.7979.01`, `0933.216.246`), nhóm sai định dạng (`60,0001` được sửa
+  thành `60,000` khi số lạ dính sau nhóm 3 số), số không phân cách dài >8 chữ số
+  (`111800005`) và số điện thoại; nhóm đầu 1–4 chữ số (`1286,000` từ `Khách
+  đưa`) vẫn hợp lệ. `numbers_in`/`parse_item_line` dùng bộ lọc này nên số điện
+  thoại không thể thành tiền/hàng.
+- **Tổng tiền**: thêm đối chiếu ngoài hóa đơn điện tử
+  (`infer_total_from_evidence`): khi dòng `Tổng:` bị mất số, chỉ suy ra tổng
+  nếu tổng các dòng hàng (hoặc tổng − giảm giá) khớp dòng `Khách đưa`/
+  `Khách thanh toán`/`Tiền mặt`, hoặc `Khách đưa − Thối lại`; luôn kèm cảnh báo
+  “Tổng tiền chưa đọc trực tiếp — đã đối chiếu số học…”. Nhận `Tdng:` (OCR của
+  `Tổng`) và suy luận tương tự ở cả `parse_receipt_text_in` và
+  `fuse_receipt_texts`.
+- **Dòng hàng**: `find_items` nhận số lượng in riêng dòng dưới dòng giá
+  (`2`, `1`) khi `đơn giá × SL = thành tiền`; nhận giá trị thành tiền in tách
+  dòng dưới dòng đơn giá (`Green Tea 1 35.000` + `3S.ooo` → 35.000); nhận
+  header `Mặt hàng`/`Giá`/`SL` rời và bỏ dòng header cột (`SL`, `DVT`, `Giá`);
+  gộp tên pending sạch dấu (`{`, `}`, `_`, `:`, `|`). Nhận diện `Tian 95.000`
+  và `TÆn hang: 95.000` là **tiền hàng** (không thành item), nhận `Giảm 10%:
+  10.000` là chiết khấu (không thành item), regex giảm giá bỏ qua tỷ lệ `%`.
+  `normalize_ocr_zeros` sửa `3S.ooo` → `35.000` và `60,0001` → `60,000`.
+  Khi điểm chất lượng dòng hàng bằng nhau, `fuse_receipt_texts` chọn pass xử
+  lý sau (xử lý ảnh kỹ hơn) để lấy tên sạch (`cafe PHƯƠNG HOÀNG LỬA`).
+- **Kết quả ảnh thật (máy này, en-US)**: `.cafe PHƯƠNG` → người bán
+  `cafe PHUONG`, ngày `2022-04-11`, số HĐ `042200273`, tổng `1.286.000`
+  (đối chiếu 230.000 + 60.000 + 996.000 = Khách đưa), 3 dòng hàng đúng
+  SL/đơn giá/thành tiền, không còn số điện thoại/Pass Wifi trong hàng/tiền.
+  `MOTA CAFE` → người bán `MOTA CAFE`, ngày `2018-11-17`, số HĐ `111800005`,
+  tổng `85.000` trực tiếp từ `Tdng: 85.000`, giảm giá `10.000`, 3 dòng hàng
+  35.000 + 30.000 + 30.000 = 95.000, điện thoại `0911586768` bị bỏ, `Tian
+  95.000` không thành item.
+- **Kiểm chứng**: thêm 4 unit test hồi quy (lọc liên hệ/số tiền; `.cafe
+  PHƯƠNG` một pass; fuse 2 pass; `MOTA CAFE`); `xu-ocr` 42 unit pass (1 test
+  debug ignored) + integration 10 ảnh thật; build lại `xu-cli`, `xu-windows`,
+  installer NSIS. Cập nhật nhãn in `docs/data-samples/ocr-labels.template.csv`.
+
 ## Quyết định còn mở
 
 

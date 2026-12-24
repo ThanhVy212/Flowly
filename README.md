@@ -166,7 +166,11 @@ hóa đơn gốc*); ảnh gốc trên đĩa không bị sửa, nếu ảnh quá 
 giao dịch vẫn lưu và có thông báo. Khi Windows OCR không có engine `vi*`, app bỏ
 dấu tiếng Việt đúng chuẩn (`Kem đánh răng` → `kem danh rang`) và nhận đúng đơn
 vị khối lượng/SL (`kg`, `g`, `ml`, `l`, `chai`, `gói`, `hộp`…) để tránh ký tự rác
-và không nhầm số lượng thành tiền.
+và không nhầm số lượng thành tiền. Parser còn lọc số điện thoại/địa chỉ/Wifi/
+liên hệ (kể cả `ĐT` bị OCR thành `OT`) khỏi hàng hóa, VAT và tổng tiền; khi
+dòng `Tổng:` bị mất số, app chỉ suy ra tổng nếu tổng các dòng hàng (trừ giảm
+giá nếu có) khớp số `Khách đưa`/`Khách thanh toán`/`Khách đưa − Thối lại`, và
+luôn gắn cảnh báo “Tổng tiền chưa đọc trực tiếp…” để bạn kiểm tra lại.
 
 **Giao dịch đã duyệt nhưng chưa phân loại**: màn **Chờ duyệt** có panel
 *Đã duyệt nhưng chưa phân loại* (gồm cả loại cá nhân/doanh nghiệp lẫn danh mục,
