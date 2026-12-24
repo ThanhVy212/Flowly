@@ -1515,8 +1515,22 @@ fn ocr_status() -> xu_ocr::tesseract::OcrStatus {
 }
 
 #[tauri::command]
-fn install_ocr_pack(file: String) -> std::result::Result<xu_ocr::tesseract::OcrStatus, String> {
-    xu_ocr::tesseract::install_from_zip(Path::new(&file)).map_err(|error| format!("{error:#}"))
+async fn install_ocr_pack_auto(
+    app: tauri::AppHandle,
+) -> std::result::Result<xu_ocr::tesseract::OcrStatus, String> {
+    use tauri::Emitter;
+    match tauri::async_runtime::spawn_blocking(move || {
+        xu_ocr::tesseract::auto_install_with(|progress| {
+            let _ = app.emit("ocr-install-progress", progress);
+        })
+        .map_err(|error| format!("{error:#}"))?;
+        Ok(xu_ocr::tesseract::status())
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("tiến trình cài OCR dừng bất thường: {error}")),
+    }
 }
 
 #[tauri::command]
@@ -1571,7 +1585,7 @@ pub fn run() {
             save_receipt_image,
             read_receipt_image,
             ocr_status,
-            install_ocr_pack,
+            install_ocr_pack_auto,
             remove_ocr_pack,
             parse_notification,
             parse_notifications,

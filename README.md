@@ -37,7 +37,7 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
 | UI Tauri 2 + SvelteKit | Xong khung + 6 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê, Cài đặt); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
-| OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline, nhiều lượt tiền xử lý rồi gộp từng trường) + khu vực **kéo thả ảnh hóa đơn** (hoặc bấm chọn ảnh) trong màn Nhập tay; đọc chi tiết hóa đơn điện tử (người bán, ngày, số hóa đơn, bảng hàng hóa, VAT, tổng tiền) và lưu kèm giao dịch. Lưu **ảnh hóa đơn nén WebP** (≤1600 px, ≤300 KB) trong DB (schema v5, `receipt_images`) để xem lại ở chi tiết giao dịch. Windows không có gói OCR tiếng Việt nên mặc định dùng `en-US`, dấu có thể sai — có **thư viện/gói Tesseract tiếng Việt tuỳ chọn**, cài/gỡ riêng ở màn Cài đặt (không kèm bộ cài, không tự tải) |
+| OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline, nhiều lượt tiền xử lý rồi gộp từng trường) + khu vực **kéo thả ảnh hóa đơn** (hoặc bấm chọn ảnh) trong màn Nhập tay; đọc chi tiết hóa đơn điện tử (người bán, ngày, số hóa đơn, bảng hàng hóa, VAT, tổng tiền) và lưu kèm giao dịch. Lưu **ảnh hóa đơn nén WebP** (≤1600 px, ≤300 KB) trong DB (schema v5, `receipt_images`) để xem lại ở chi tiết giao dịch. Windows không có gói OCR tiếng Việt nên mặc định dùng `en-US`, dấu có thể sai — có **gói Tesseract tiếng Việt tuỳ chọn**, cài/gỡ riêng bằng 1 nút trong Cài đặt (app tự tải bản chính thức đã kiểm hash khi bấm nút; không kèm bộ cài) |
 | Dán tin nhắn/thông báo ngân hàng → gợi ý giao dịch (1 tin hoặc nhiều tin) | Xong parser heuristic + nút "Phân tích tin nhắn" trong màn Nhập tay; nhiều tin có bảng xem trước + nhập hàng loạt; CLI `xu parse-notification [--batch]` |
 | IMAP/OAuth, PDF, MoMo export, parser sao kê thật | Chưa (xem [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md)) |
 
@@ -178,17 +178,18 @@ chưa phân loại.
 Windows (bảng FOD chính thức không có tiếng Việt; Settings → Tiếng Việt →
 Language options cũng không hiện mục OCR), nên mặc định engine dùng `en-US`:
 đọc số/ngày tốt nhưng **dấu tiếng Việt có thể sai**. Muốn đọc dấu chính xác, cài
-**gói Tesseract tuỳ chọn** — không kèm trong bộ cài, không tự tải, gỡ riêng được:
+**gói Tesseract tuỳ chọn** — không kèm trong bộ cài, gỡ riêng được:
 
-- Màn **Cài đặt** → *OCR tiếng Việt (tuỳ chọn)*: **thư viện gói** cục bộ ở
-  `%APPDATA%\xu\ocr\library` (danh mục gợi ý Tesseract + `vie` `tessdata_fast` /
-  `tessdata_best`, Apache-2.0, kèm cài `flowly-ocr-vi.zip` / gói tự tạo; không tự
-  tải), hoặc chọn file `.zip` bất kỳ để cài vào `%APPDATA%\xu\ocr\tesseract`, bấm
-  **Gỡ gói OCR của Flowly** để xoá riêng; hoặc tự cài Tesseract +
-  `vie.traineddata` lên máy — app tự nhận (`Program Files`, `LocalAppData`, `PATH`,
-  hoặc `XU_TESSERACT_DIR`).
-- CLI: `xu ocr --languages`, `xu ocr --install-pack <zip>`, `xu ocr --remove-pack`.
-- Chi tiết, cách tạo gói và giấy phép: [`docs/ocr-pack.md`](docs/ocr-pack.md).
+- Màn **Cài đặt** → *OCR tiếng Việt (tuỳ chọn)*: chỉ có **một nút** *Cài OCR
+  tiếng Việt* — bấm là app tự tải bản chính thức Tesseract 5.5.6 + `vie`/`eng`
+  (`tessdata_fast`) qua HTTPS, kiểm kích thước + SHA-256, giải nén không cần
+  quyền admin/không đụng registry rồi cài vào `%APPDATA%\xu\ocr\tesseract` (có
+  thanh tiến độ, lỗi rõ ràng; không tải gì khi chưa bấm nút). Nút *Gỡ OCR tiếng
+  Việt* xoá gói của Flowly. Hoặc tự cài Tesseract + `vie.traineddata` lên máy —
+  app tự nhận (`Program Files`, `LocalAppData`, `PATH`, hoặc `XU_TESSERACT_DIR`).
+- CLI: `xu ocr --languages`, `xu ocr --install`, `xu ocr --remove-pack` (nâng
+  cao: `xu ocr --install-pack <zip>`).
+- Nguồn, hash, giấy phép và chi tiết an toàn: [`docs/ocr-pack.md`](docs/ocr-pack.md).
   Khi Tesseract lỗi hoặc thiếu `vie`, app tự quay về Windows OCR kèm cảnh báo.
 
 Đo trên 10 ảnh thật: Windows `en-US` — ngày 5/10, tổng tiền 5/10, người bán
@@ -244,7 +245,8 @@ xu --db D:\xu\xu.db txn add --account "MB Bank" --currency CNY --amount "-100" -
 xu ocr D:\hoadon\bill.jpg
 xu ocr D:\hoadon\bill.jpg --json     # để máy khác đọc
 xu ocr D:\hoadon\bill.jpg --text     # in văn bản thô để kiểm tra/chỉnh parser
-xu ocr --languages                   # xem Windows đã cài OCR ngôn ngữ nào
+xu ocr --languages                   # xem engine/ngôn ngữ OCR đang có
+xu ocr --install                     # tuỳ chọn: tự tải + cài Tesseract tiếng Việt (kiểm SHA-256)
 
 # 3c. Dán tin nhắn/thông báo ngân hàng → gợi ý (không lưu DB)
 xu parse-notification --text "MB Bank: TK 1234 vừa ghi nợ -45.000VND lúc 12/12/2026 08:30. ND: GRAB* RIDE. Số dư: 1.234.567VND"

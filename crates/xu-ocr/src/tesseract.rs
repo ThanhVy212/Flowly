@@ -3,134 +3,136 @@
 //! Windows does not ship a Vietnamese OCR language pack, so the built-in
 //! [`Windows.Media.Ocr`](crate::read_receipt) engine falls back to `en-US` and
 //! loses diacritics. Users who need exact Vietnamese text can install
-//! [Tesseract](https://github.com/tesseract-ocr/tesseract) with
-//! `vie.traineddata` **separately** from Flowly:
+//! [Tesseract](https://github.com/tesseract-ocr/tesseract) with `vie`:
 //!
 //! * a normal Tesseract installation (Program Files / PATH) is detected
 //!   automatically, or
-//! * a `.zip` pack is installed into `%APPDATA%\xu\ocr\tesseract` from the
-//!   Settings screen and can be removed there again.
+//! * the Settings screen has one **Install** button that downloads the pinned
+//!   official Windows installer of Tesseract, verifies its size/SHA-256,
+//!   extracts its portable runtime with a pinned 7-Zip helper (no admin rights,
+//!   no installer execution) into `%APPDATA%\xu\ocr\tesseract`, and adds
+//!   pinned `vie`/`eng` data from `tessdata_fast`. It only ever touches the
+//!   network when the user clicks that button (or runs `xu ocr --install`).
 //!
-//! Nothing is downloaded by the app: the user chooses the pack file. The
-//! engine is only used when `vie` is actually available; otherwise the app
+//! The engine is only used when `vie` is actually available; otherwise the app
 //! keeps using Windows OCR.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Sub-folder of the app data directory that holds an app-managed pack.
 const PACK_DIR: &str = "tesseract";
-/// Sub-folder scanned for local pack `.zip` files (the pack library).
-const LIBRARY_DIR: &str = "library";
 /// Metadata written inside an app-managed pack after a successful install.
 const PACK_MANIFEST: &str = "flowly-pack.json";
-/// Refuse absurd packs (a full Tesseract install is ~50 MB).
+/// Refuse absurd packs/archives (a full Tesseract install is ~80 MB).
 const MAX_PACK_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_PACK_ENTRIES: usize = 5_000;
-/// Only scan a sensible number of archives in the local library folder.
-const MAX_LIBRARY_PACKS: usize = 100;
 
-/// One known Vietnamese OCR pack offered by the built-in catalog. The catalog
-/// is metadata only: Flowly never downloads anything; a local zip with one of
-/// `file_names` in [`library_dir`] becomes installable with one click.
-struct CatalogSpec {
-    id: &'static str,
-    name: &'static str,
-    description: &'static str,
-    license: &'static str,
-    source: &'static str,
-    source_url: &'static str,
-    approx_size: &'static str,
-    file_names: &'static [&'static str],
+/// Pinned official Tesseract Windows installer (GitHub release `5.5.6`).
+const TESSERACT_VERSION: &str = "5.5.6";
+const TESSERACT_BUILD: &str = "5.5.6.20261219";
+const TESSERACT_ASSET: &str = "tesseract-ocr-w64-setup-5.5.6.20261219.exe";
+const TESSERACT_URL: &str =
+    "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.6/tesseract-ocr-w64-setup-5.5.6.20261219.exe";
+const TESSERACT_SIZE: u64 = 20_531_742;
+const TESSERACT_SHA256: &str =
+    "094084a2c183be3b2d834ae5e15a942ebb85695ea164b1364e50d650c931d7e8";
+
+/// Pinned `tesseract-ocr/tessdata_fast` commit (`main` on 2024-08-01).
+const TESSDATA_SOURCE: &str = "tesseract-ocr/tessdata_fast";
+
+/// Pinned official 7-Zip 26.06 helpers used only to extract the NSIS
+/// installer without running it (so no elevation/UAC or registry changes).
+/// They are verified, run hidden from a temporary folder and deleted after.
+const SEVENZIP_VERSION: &str = "26.06";
+const SEVENZIP_STANDALONE: PinnedFile = PinnedFile {
+    file_name: "7zr.exe",
+    url: "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe",
+    byte_size: 600_064,
+    sha256: "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc",
+};
+const SEVENZIP_BUNDLE: PinnedFile = PinnedFile {
+    file_name: "7z2606-x64.exe",
+    url: "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe",
+    byte_size: 1_659_704,
+    sha256: "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec",
+};
+
+struct PinnedFile {
+    file_name: &'static str,
+    url: &'static str,
+    byte_size: u64,
+    sha256: &'static str,
 }
 
-const CATALOG: &[CatalogSpec] = &[
-    CatalogSpec {
-        id: "tesseract-vie-fast",
-        name: "Tesseract + vie (tessdata_fast)",
-        description:
-            "Bản gọn, đọc nhanh; tạo từ Tesseract 5 for Windows và bộ tessdata_fast của tesseract-ocr (khuyên dùng cho hóa đơn).",
-        license: "Apache-2.0",
-        source: "tesseract-ocr/tesseract + tesseract-ocr/tessdata_fast",
-        source_url: "https://github.com/tesseract-ocr/tessdata_fast",
-        approx_size: "~25–40 MB",
-        file_names: &["flowly-ocr-vi-fast.zip", "flowly-ocr-vi.zip"],
+const INSTALLER: PinnedFile = PinnedFile {
+    file_name: TESSERACT_ASSET,
+    url: TESSERACT_URL,
+    byte_size: TESSERACT_SIZE,
+    sha256: TESSERACT_SHA256,
+};
+
+const LANG_FILES: &[PinnedFile] = &[
+    PinnedFile {
+        file_name: "vie.traineddata",
+        url: "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/vie.traineddata",
+        byte_size: 531_275,
+        sha256: "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1",
     },
-    CatalogSpec {
-        id: "tesseract-vie-best",
-        name: "Tesseract + vie (tessdata_best)",
-        description:
-            "Bản chính xác hơn nhưng nặng và đọc chậm hơn; tạo từ Tesseract 5 for Windows và bộ tessdata_best.",
-        license: "Apache-2.0",
-        source: "tesseract-ocr/tesseract + tesseract-ocr/tessdata_best",
-        source_url: "https://github.com/tesseract-ocr/tessdata_best",
-        approx_size: "~50–70 MB",
-        file_names: &["flowly-ocr-vi-best.zip"],
+    PinnedFile {
+        file_name: "eng.traineddata",
+        url: "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata",
+        byte_size: 4_113_088,
+        sha256: "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
     },
 ];
+
+/// Progress sent to the UI while the one-click installer runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallProgress {
+    /// `download_tesseract`, `install_tesseract`, `download_vie`,
+    /// `download_eng`, `verify`, `done`.
+    pub stage: String,
+    pub message: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// Static metadata about the pinned one-click OCR install.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoInstallInfo {
+    pub package_name: String,
+    pub version: String,
+    pub license: String,
+    pub source: String,
+    pub source_url: String,
+    pub approx_download_bytes: u64,
+    pub languages: Vec<String>,
+}
 
 /// Metadata Flowly writes inside an app-managed pack after a successful
 /// install so the Settings screen can show where it came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPack {
-    /// Original zip file name (used to match library/catalog entries).
-    pub zip_name: String,
-    /// Built-in catalog entry, when the zip file name matched one.
-    pub catalog_id: Option<String>,
-    pub license: Option<String>,
-    pub source: Option<String>,
-}
-
-/// A `.zip` found in the local OCR pack library folder.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LibraryPack {
-    pub file_name: String,
-    pub path: String,
-    pub byte_size: u64,
-    /// `tessdata/*.traineddata` languages found in the zip.
-    pub languages: Vec<String>,
-    /// Ready to install: contains `tesseract.exe` and `vie.traineddata`.
-    pub valid: bool,
-    /// Why the zip is not installable (missing exe/vie, bad zip, ...).
-    pub problem: Option<String>,
-    /// Built-in catalog entry this file name belongs to, if any.
-    pub catalog_id: Option<String>,
-    /// True when this file is the installed app-managed pack.
-    pub installed: bool,
-}
-
-/// One entry of the built-in Vietnamese OCR pack catalog.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PackCatalogEntry {
-    pub id: String,
     pub name: String,
-    pub description: String,
-    pub languages: Vec<String>,
-    pub license: String,
-    pub source: String,
-    pub source_url: String,
-    pub approx_size: String,
-    /// File names looked up in the local library folder.
-    pub file_names: Vec<String>,
-    /// `active`, `available`, `invalid` or `missing`.
-    pub status: String,
-    /// Zip found in the library folder for this entry, if any.
-    pub local_path: Option<String>,
-}
-
-/// Result of inspecting a `.zip` pack without extracting it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PackZipInfo {
-    pub has_exe: bool,
-    pub languages: Vec<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub catalog_id: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// Status of one Tesseract installation.
@@ -143,7 +145,7 @@ pub struct TesseractStatus {
     pub version: String,
     /// Traineddata languages, e.g. `eng`, `vie`.
     pub languages: Vec<String>,
-    /// `managed` (installed from a zip into the app data folder), `env`
+    /// `managed` (installed into the app data folder), `env`
     /// (`XU_TESSERACT_DIR`), `system` (Program Files) or `path`.
     pub source: String,
     /// Whether the pack can read Vietnamese diacritics.
@@ -166,14 +168,16 @@ pub struct OcrStatus {
     pub pack_dir: Option<String>,
     /// True when the active Tesseract comes from an app-managed pack.
     pub pack_managed: bool,
-    /// Folder scanned for local pack `.zip` files.
-    pub library_dir: String,
-    /// Pack zips currently in the local library folder.
-    pub library: Vec<LibraryPack>,
-    /// Built-in catalog of known Vietnamese OCR packs (metadata only).
-    pub catalog: Vec<PackCatalogEntry>,
     /// Metadata of the installed app-managed pack, when known.
     pub installed_pack: Option<InstalledPack>,
+    /// What the one-click installer will download and install.
+    pub install_info: AutoInstallInfo,
+}
+
+impl Default for AutoInstallInfo {
+    fn default() -> Self {
+        auto_install_info()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -232,21 +236,27 @@ pub fn managed_dir() -> Result<PathBuf> {
     Ok(pack_root()?.join(PACK_DIR))
 }
 
-/// Local OCR pack library: `%APPDATA%\xu\ocr\library`.
-///
-/// The user puts zip packs built by `scripts/make-ocr-pack.ps1` (or any
-/// Flowly-compatible pack) here; Flowly lists and installs them locally and
-/// never downloads from the network.
-pub fn library_dir() -> Result<PathBuf> {
-    Ok(pack_root()?.join(LIBRARY_DIR))
+fn total_download_bytes() -> u64 {
+    [&SEVENZIP_STANDALONE, &SEVENZIP_BUNDLE, &INSTALLER]
+        .into_iter()
+        .map(|file| file.byte_size)
+        .sum::<u64>()
+        + LANG_FILES.iter().map(|file| file.byte_size).sum::<u64>()
 }
 
-fn catalog_spec_for_file(file_name: &str) -> Option<&'static CatalogSpec> {
-    CATALOG.iter().find(|spec| {
-        spec.file_names
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(file_name))
-    })
+/// Catalog of what the single Install button downloads (pinned URLs/hashes).
+pub fn auto_install_info() -> AutoInstallInfo {
+    AutoInstallInfo {
+        package_name: format!(
+            "Tesseract {TESSERACT_VERSION} + vie/eng (tessdata_fast)"
+        ),
+        version: TESSERACT_BUILD.to_string(),
+        license: "Apache-2.0".to_string(),
+        source: format!("tesseract-ocr/tesseract + {TESSDATA_SOURCE}"),
+        source_url: "https://github.com/tesseract-ocr/tesseract/releases/tag/5.5.6".to_string(),
+        approx_download_bytes: total_download_bytes(),
+        languages: vec!["vie".to_string(), "eng".to_string()],
+    }
 }
 
 fn write_installed_pack(dir: &Path, pack: &InstalledPack) -> Result<()> {
@@ -258,146 +268,6 @@ fn write_installed_pack(dir: &Path, pack: &InstalledPack) -> Result<()> {
 fn read_installed_pack(dir: &Path) -> Option<InstalledPack> {
     let text = fs::read_to_string(dir.join(PACK_MANIFEST)).ok()?;
     serde_json::from_str(&text).ok()
-}
-
-/// Read the central directory of a pack zip and report which traineddata
-/// languages and `tesseract.exe` it contains, without extracting anything.
-pub fn inspect_zip(zip_path: &Path) -> Result<PackZipInfo> {
-    let file = fs::File::open(zip_path)
-        .with_context(|| format!("không mở được file zip: {}", zip_path.display()))?;
-    let mut archive = zip::ZipArchive::new(file).context("file không phải zip hợp lệ")?;
-    if archive.len() > MAX_PACK_ENTRIES {
-        bail!("gói OCR có quá nhiều file (>{MAX_PACK_ENTRIES})");
-    }
-    let mut names = Vec::with_capacity(archive.len());
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index)?;
-        names.push(entry.name()?.to_string());
-    }
-    let prefix = pack_prefix(&names);
-    let has_exe = prefix.is_some();
-    let prefix_lower = prefix.unwrap_or_default().to_ascii_lowercase();
-    let tessdata_prefix = format!("{prefix_lower}tessdata/");
-    let mut languages: Vec<String> = Vec::new();
-    for name in &names {
-        let normalized = normalize_entry(name).to_ascii_lowercase();
-        let Some(rest) = normalized.strip_prefix(&tessdata_prefix) else {
-            continue;
-        };
-        let Some(lang) = rest.strip_suffix(".traineddata") else {
-            continue;
-        };
-        if lang.is_empty() || lang.contains('/') || lang.contains('\\') {
-            continue;
-        }
-        if !lang
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-        {
-            continue;
-        }
-        languages.push(lang.to_string());
-    }
-    languages.sort();
-    languages.dedup();
-    Ok(PackZipInfo { has_exe, languages })
-}
-
-fn scan_library(dir: &Path, installed: Option<&InstalledPack>) -> Vec<LibraryPack> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        })
-        .collect();
-    paths.sort_by_key(|path| {
-        path.file_name()
-            .map(|name| name.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default()
-    });
-    paths.truncate(MAX_LIBRARY_PACKS);
-
-    paths
-        .into_iter()
-        .map(|path| {
-            let file_name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let byte_size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-            let (languages, problem) = match inspect_zip(&path) {
-                Ok(info) => {
-                    let has_vie = info
-                        .languages
-                        .iter()
-                        .any(|lang| lang.eq_ignore_ascii_case("vie"));
-                    let problem = if !info.has_exe {
-                        Some("thiếu tesseract.exe".to_string())
-                    } else if !has_vie {
-                        Some("thiếu tessdata/vie.traineddata".to_string())
-                    } else {
-                        None
-                    };
-                    (info.languages, problem)
-                }
-                Err(error) => (Vec::new(), Some(format!("{error:#}"))),
-            };
-            let valid = problem.is_none();
-            LibraryPack {
-                catalog_id: catalog_spec_for_file(&file_name).map(|spec| spec.id.to_string()),
-                installed: installed.is_some_and(|pack| pack.zip_name.eq_ignore_ascii_case(&file_name)),
-                file_name,
-                path: path.display().to_string(),
-                byte_size,
-                languages,
-                valid,
-                problem,
-            }
-        })
-        .collect()
-}
-
-fn catalog_entries(
-    installed: Option<&InstalledPack>,
-    library: &[LibraryPack],
-) -> Vec<PackCatalogEntry> {
-    CATALOG
-        .iter()
-        .map(|spec| {
-            let local = library
-                .iter()
-                .find(|pack| pack.catalog_id.as_deref() == Some(spec.id));
-            let is_active =
-                installed.and_then(|pack| pack.catalog_id.as_deref()) == Some(spec.id);
-            let status = if is_active {
-                "active"
-            } else if let Some(pack) = local {
-                if pack.valid { "available" } else { "invalid" }
-            } else {
-                "missing"
-            };
-            PackCatalogEntry {
-                id: spec.id.to_string(),
-                name: spec.name.to_string(),
-                description: spec.description.to_string(),
-                languages: vec!["vie".to_string(), "eng".to_string()],
-                license: spec.license.to_string(),
-                source: spec.source.to_string(),
-                source_url: spec.source_url.to_string(),
-                approx_size: spec.approx_size.to_string(),
-                file_names: spec.file_names.iter().map(|name| name.to_string()).collect(),
-                status: status.to_string(),
-                local_path: local.map(|pack| pack.path.clone()),
-            }
-        })
-        .collect()
 }
 
 /// Every Tesseract installation we can find, in priority order.
@@ -477,18 +347,24 @@ fn probe(dir: &Path, source: &'static str) -> Option<Engine> {
     })
 }
 
-fn base_command(exe: &Path, tessdata: Option<&Path>) -> Command {
-    let mut cmd = Command::new(exe);
-    if let Some(dir) = tessdata {
-        cmd.arg("--tessdata-dir").arg(dir);
-    }
-    // Never flash a console window when the GUI shells out.
+fn hide_window(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+fn base_command(exe: &Path, tessdata: Option<&Path>) -> Command {
+    let mut cmd = Command::new(exe);
+    if let Some(dir) = tessdata {
+        cmd.arg("--tessdata-dir").arg(dir);
+    }
+    // Never flash a console window when the GUI shells out.
+    hide_window(&mut cmd);
     cmd
 }
 
@@ -584,12 +460,6 @@ pub fn status() -> OcrStatus {
     };
     let pack_dir = managed_dir().ok().filter(|dir| dir.is_dir());
     let installed_pack = managed_dir().ok().and_then(|dir| read_installed_pack(&dir));
-    let library_folder = library_dir().ok();
-    let library = library_folder
-        .as_deref()
-        .map(|dir| scan_library(dir, installed_pack.as_ref()))
-        .unwrap_or_default();
-    let catalog = catalog_entries(installed_pack.as_ref(), &library);
     OcrStatus {
         windows_languages,
         tesseract,
@@ -597,21 +467,510 @@ pub fn status() -> OcrStatus {
         active_language,
         pack_dir: pack_dir.map(|dir| dir.display().to_string()),
         pack_managed: active.map(|engine| engine.source == "managed").unwrap_or(false),
-        library_dir: library_folder
-            .map(|dir| dir.display().to_string())
-            .unwrap_or_default(),
-        library,
-        catalog,
         installed_pack,
+        install_info: auto_install_info(),
     }
 }
+
+// ---------------------------------------------------------------------------
+// One-click auto install (pinned HTTPS downloads)
+// ---------------------------------------------------------------------------
+
+/// Download the pinned installer + language data and install the app-managed
+/// pack into `%APPDATA%\xu\ocr\tesseract`.
+pub fn auto_install() -> Result<OcrStatus> {
+    auto_install_with(|_| {})?;
+    Ok(status())
+}
+
+/// Like [`auto_install`], reporting progress to `progress`.
+///
+/// Every download is HTTPS-only and verified against a pinned byte size and
+/// SHA-256 before it is used or kept. The official NSIS installer is never
+/// executed: the pinned 7-Zip helpers extract its files into a temporary
+/// folder, only the portable runtime (exe, DLLs, configs, license docs) is
+/// copied, and pinned `vie`/`eng` data is added. An existing working pack is
+/// only replaced after the new pack runs and reports `vie`.
+pub fn auto_install_with<F>(mut progress: F) -> Result<()>
+where
+    F: FnMut(InstallProgress),
+{
+    let root = pack_root()?;
+    fs::create_dir_all(&root).context("không tạo được thư mục OCR")?;
+    let total = total_download_bytes();
+    let downloads = tempfile::Builder::new()
+        .prefix("flowly-ocr-dl-")
+        .tempdir_in(&root)
+        .context("không tạo được thư mục tải OCR tạm")?;
+    let setup = tempfile::Builder::new()
+        .prefix("flowly-ocr-setup-")
+        .tempdir_in(&root)
+        .context("không tạo được thư mục giải nén OCR tạm")?;
+    let setup_dir = setup.path().to_path_buf();
+    let mut downloaded: u64 = 0;
+
+    let result = (|| -> Result<()> {
+        let extractor_message = format!("Đang tải công cụ giải nén 7-Zip {SEVENZIP_VERSION}…");
+        report(
+            &mut progress,
+            "download_extractor",
+            &extractor_message,
+            downloaded,
+            total,
+        );
+        let standalone = downloads.path().join(SEVENZIP_STANDALONE.file_name);
+        download_pinned(
+            &SEVENZIP_STANDALONE,
+            &standalone,
+            "download_extractor",
+            &extractor_message,
+            downloaded,
+            total,
+            &mut progress,
+        )?;
+        downloaded += SEVENZIP_STANDALONE.byte_size;
+
+        let bundle = downloads.path().join(SEVENZIP_BUNDLE.file_name);
+        download_pinned(
+            &SEVENZIP_BUNDLE,
+            &bundle,
+            "download_extractor",
+            &extractor_message,
+            downloaded,
+            total,
+            &mut progress,
+        )?;
+        downloaded += SEVENZIP_BUNDLE.byte_size;
+
+        let installer_message = format!("Đang tải Tesseract {TESSERACT_VERSION}…");
+        report(
+            &mut progress,
+            "download_tesseract",
+            &installer_message,
+            downloaded,
+            total,
+        );
+        let installer = downloads.path().join(INSTALLER.file_name);
+        download_pinned(
+            &INSTALLER,
+            &installer,
+            "download_tesseract",
+            &installer_message,
+            downloaded,
+            total,
+            &mut progress,
+        )?;
+        downloaded += INSTALLER.byte_size;
+
+        report(
+            &mut progress,
+            "extract_tesseract",
+            "Đang giải nén Tesseract…",
+            downloaded,
+            total,
+        );
+        let tools_dir = downloads.path().join("tools");
+        fs::create_dir_all(&tools_dir).context("không tạo được thư mục công cụ giải nén")?;
+        extract_with_7zip(&standalone, &bundle, &tools_dir)?;
+        let sevenzip = tools_dir.join("7z.exe");
+        if !sevenzip.is_file() || !tools_dir.join("7z.dll").is_file() {
+            bail!("không giải nén được công cụ 7-Zip");
+        }
+        extract_with_7zip(&sevenzip, &installer, &setup_dir)?;
+        if !setup_dir.join("tesseract.exe").is_file() {
+            bail!("bộ cài Tesseract không chứa tesseract.exe");
+        }
+
+        let staging = root.join(format!("tesseract.new-{}", std::process::id()));
+        if staging.exists() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        let pack_result = (|| -> Result<()> {
+            fs::create_dir_all(staging.join("tessdata"))
+                .context("không tạo được thư mục gói OCR tạm")?;
+            copy_portable_runtime(&setup_dir, &staging)?;
+
+            for file in LANG_FILES {
+                let lang = file.file_name.trim_end_matches(".traineddata");
+                let stage = format!("download_{lang}");
+                let message = format!("Đang tải dữ liệu {lang}…");
+                let dest = staging.join("tessdata").join(file.file_name);
+                report(&mut progress, &stage, &message, downloaded, total);
+                download_pinned(
+                    file,
+                    &dest,
+                    &stage,
+                    &message,
+                    downloaded,
+                    total,
+                    &mut progress,
+                )?;
+                downloaded += file.byte_size;
+            }
+
+            report(
+                &mut progress,
+                "verify",
+                "Đang kiểm tra Tesseract và dữ liệu tiếng Việt…",
+                downloaded,
+                total,
+            );
+            let engine = probe(&staging, "managed").ok_or_else(|| {
+                anyhow!("Tesseract vừa cài không chạy được (thiếu DLL hoặc tesseract.exe)")
+            })?;
+            if !engine.has_vietnamese() {
+                bail!("thiếu tessdata/vie.traineddata sau khi cài");
+            }
+            let manifest = InstalledPack {
+                name: format!("Tesseract {TESSERACT_VERSION} + vie/eng (tessdata_fast)"),
+                version: Some(TESSERACT_BUILD.to_string()),
+                catalog_id: Some("tesseract-vie-fast".to_string()),
+                license: Some("Apache-2.0".to_string()),
+                source: Some(format!("tesseract-ocr/tesseract + {TESSDATA_SOURCE}")),
+            };
+            write_installed_pack(&staging, &manifest)?;
+            swap_pack(&staging, &root.join(PACK_DIR))?;
+            Ok(())
+        })();
+        if pack_result.is_err() && staging.exists() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        pack_result
+    })();
+
+    drop(setup);
+    drop(downloads);
+    result?;
+
+    report(
+        &mut progress,
+        "done",
+        "Đã cài OCR tiếng Việt.",
+        total,
+        total,
+    );
+    Ok(())
+}
+
+fn report<F: FnMut(InstallProgress)>(
+    progress: &mut F,
+    stage: &str,
+    message: &str,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+) {
+    progress(InstallProgress {
+        stage: stage.to_string(),
+        message: message.to_string(),
+        downloaded_bytes,
+        total_bytes,
+    });
+}
+
+fn curl_exe() -> PathBuf {
+    if let Ok(root) = std::env::var("SystemRoot") {
+        let candidate = Path::new(root.trim())
+            .join("System32")
+            .join("curl.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("curl.exe")
+}
+
+fn download_pinned<F: FnMut(InstallProgress)>(
+    file: &PinnedFile,
+    dest: &Path,
+    stage: &str,
+    message: &str,
+    base: u64,
+    total: u64,
+    progress: &mut F,
+) -> Result<()> {
+    if !file.url.starts_with("https://") {
+        bail!("địa chỉ tải OCR phải dùng HTTPS: {}", file.url);
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).context("không tạo được thư mục tải OCR")?;
+    }
+    let mut cmd = Command::new(curl_exe());
+    cmd.args([
+        "--location",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--retry",
+        "2",
+        "--retry-delay",
+        "1",
+        "--connect-timeout",
+        "20",
+        "--max-time",
+        "300",
+        "-A",
+        "Flowly/0.1",
+        "-o",
+    ])
+    .arg(dest)
+    .arg(file.url)
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    hide_window(&mut cmd);
+    let mut child = cmd.spawn().with_context(|| {
+        "không chạy được curl.exe để tải OCR (cần Windows 10 1803 trở lên)".to_string()
+    })?;
+    let started = Instant::now();
+    let mut last_report = Instant::now();
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .context("không theo dõi được tiến trình tải OCR")?
+        {
+            if !status.success() {
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                let _ = fs::remove_file(dest);
+                let detail = stderr.trim();
+                bail!(
+                    "tải {} thất bại{}{}",
+                    file.file_name,
+                    if detail.is_empty() { "" } else { ": " },
+                    detail
+                );
+            }
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(330) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(dest);
+            bail!("tải {} quá lâu (quá 5 phút)", file.file_name);
+        }
+        if last_report.elapsed() >= Duration::from_millis(120) {
+            let current = fs::metadata(dest).map(|meta| meta.len()).unwrap_or(0);
+            let shown = base
+                .saturating_add(current.min(file.byte_size))
+                .min(total);
+            report(progress, stage, message, shown, total);
+            last_report = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    if let Err(error) = verify_pinned(dest, file) {
+        let _ = fs::remove_file(dest);
+        return Err(error);
+    }
+    report(
+        progress,
+        stage,
+        message,
+        base.saturating_add(file.byte_size).min(total),
+        total,
+    );
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let mut file =
+        fs::File::open(path).with_context(|| format!("không mở được {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(to_hex(hasher.finalize().as_slice()))
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn verify_pinned(path: &Path, file: &PinnedFile) -> Result<()> {
+    let bytes = fs::metadata(path)
+        .with_context(|| format!("không thấy file {}", file.file_name))?
+        .len();
+    if bytes != file.byte_size {
+        bail!(
+            "file {} sai kích thước ({} byte, cần {} byte)",
+            file.file_name,
+            bytes,
+            file.byte_size
+        );
+    }
+    let actual = sha256_file(path)?;
+    if !actual.eq_ignore_ascii_case(file.sha256) {
+        bail!(
+            "mã kiểm tra SHA-256 của {} không khớp (file có thể bị lỗi hoặc bị thay thế)",
+            file.file_name
+        );
+    }
+    Ok(())
+}
+
+/// Run a pinned 7-Zip binary (`7zr.exe` or `7z.exe`) hidden to extract
+/// `archive` into `out_dir`. The archive and binaries are already verified
+/// against their pinned SHA-256; nothing is installed or registered.
+fn extract_with_7zip(extractor: &Path, archive: &Path, out_dir: &Path) -> Result<()> {
+    fs::create_dir_all(out_dir)
+        .with_context(|| format!("không tạo được thư mục {}", out_dir.display()))?;
+    let mut cmd = Command::new(extractor);
+    cmd.arg("x")
+        .arg(archive)
+        // Relative `-o.` with cwd = out_dir avoids quoting issues with spaces.
+        .arg("-o.")
+        .arg("-y")
+        .current_dir(out_dir);
+    hide_window(&mut cmd);
+    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("không chạy được {}", extractor.display()))?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .with_context(|| format!("không theo dõi được {}", extractor.display()))?
+        {
+            if !status.success() {
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                let detail = stderr.trim();
+                bail!(
+                    "không giải nén được {} (mã {}){}",
+                    archive
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| archive.display().to_string()),
+                    status.code().unwrap_or(-1),
+                    if detail.is_empty() {
+                        String::new()
+                    } else {
+                        // Keep only the last line so an error dialog stays short.
+                        format!(": {}", detail.lines().last().unwrap_or(detail))
+                    }
+                );
+            }
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(180) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("giải nén {} quá lâu", archive.display());
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest)
+        .with_context(|| format!("không tạo được thư mục {}", dest.display()))?;
+    let entries = fs::read_dir(src).with_context(|| format!("không đọc được {}", src.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = dest.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), &target).with_context(|| {
+                format!(
+                    "không chép được {} sang {}",
+                    entry.path().display(),
+                    target.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy only the portable runtime (exe, DLLs, configs, license docs) out of
+/// the temporary NSIS installation. Language data comes from our pinned files.
+fn copy_portable_runtime(setup_dir: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest.join("tessdata"))
+        .context("không tạo được thư mục gói OCR")?;
+    let entries = fs::read_dir(setup_dir)
+        .with_context(|| format!("không đọc được thư mục cài tạm {}", setup_dir.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if lower == "tesseract.exe" || lower.ends_with(".dll") {
+            fs::copy(entry.path(), dest.join(&name)).with_context(|| {
+                format!("không chép được {}", entry.path().display())
+            })?;
+        }
+    }
+    for sub in ["doc", "tessdata/configs", "tessdata/tessconfigs"] {
+        let src = setup_dir.join(sub);
+        if src.is_dir() {
+            copy_dir_recursive(&src, &dest.join(sub))?;
+        }
+    }
+    let pdf_ttf = setup_dir.join("tessdata").join("pdf.ttf");
+    if pdf_ttf.is_file() {
+        fs::copy(&pdf_ttf, dest.join("tessdata").join("pdf.ttf"))
+            .context("không chép được pdf.ttf")?;
+    }
+    Ok(())
+}
+
+fn swap_pack(staging: &Path, dest: &Path) -> Result<()> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| anyhow!("đường dẫn gói OCR không hợp lệ"))?;
+    let backup = parent.join(format!("tesseract.old-{}", std::process::id()));
+    if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    let had_old = dest.exists();
+    if had_old {
+        fs::rename(dest, &backup).context("không tạm chuyển được gói OCR cũ")?;
+    }
+    match fs::rename(staging, dest) {
+        Ok(()) => {
+            if had_old {
+                let _ = fs::remove_dir_all(&backup);
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if had_old {
+                let _ = fs::rename(&backup, dest);
+            }
+            Err(error).context("không chuyển được gói OCR vào thư mục dữ liệu")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Optional zip pack (kept for CLI/offline installs; not shown in the UI)
+// ---------------------------------------------------------------------------
 
 /// Install a pack from a `.zip` into `%APPDATA%\xu\ocr\tesseract`.
 ///
 /// The zip must contain `tesseract.exe` and `tessdata/vie.traineddata`
 /// (optionally inside one top-level folder, e.g. `Tesseract-OCR/`). The pack is
 /// extracted to a staging folder, validated by actually running it, and only
-/// then swapped in, so a broken download never replaces a working pack.
+/// then swapped in, so a broken archive never replaces a working pack.
 pub fn install_from_zip(zip_path: &Path) -> Result<OcrStatus> {
     install_from_zip_at(zip_path, &pack_root()?)?;
     Ok(status())
@@ -622,12 +981,12 @@ fn install_from_zip_at(zip_path: &Path, root: &Path) -> Result<()> {
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| zip_path.display().to_string());
-    let spec = catalog_spec_for_file(&zip_name);
     let recorded_pack = InstalledPack {
-        zip_name,
-        catalog_id: spec.map(|spec| spec.id.to_string()),
-        license: spec.map(|spec| spec.license.to_string()),
-        source: spec.map(|spec| spec.source.to_string()),
+        name: zip_name,
+        version: None,
+        catalog_id: None,
+        license: None,
+        source: None,
     };
     fs::create_dir_all(root).context("không tạo được thư mục OCR")?;
     let staging = root.join(format!("tesseract.new-{}", std::process::id()));
@@ -644,11 +1003,7 @@ fn install_from_zip_at(zip_path: &Path, root: &Path) -> Result<()> {
             );
         }
         write_installed_pack(&staging, &recorded_pack)?;
-        let dest = root.join(PACK_DIR);
-        if dest.exists() {
-            fs::remove_dir_all(&dest).context("không xoá được gói OCR cũ")?;
-        }
-        fs::rename(&staging, &dest).context("không chuyển được gói OCR vào thư mục dữ liệu")?;
+        swap_pack(&staging, &root.join(PACK_DIR))?;
         Ok(())
     })();
     if result.is_err() && staging.exists() {
@@ -871,143 +1226,12 @@ mod tests {
     }
 
     #[test]
-    fn inspects_pack_zip_without_extracting() {
-        let dir = tempfile::tempdir().unwrap();
-        let zip_path = dir.path().join("flowly-ocr-vi-fast.zip");
-        make_zip(
-            &zip_path,
-            &[
-                ("Tesseract-OCR/tesseract.exe", b"exe"),
-                ("Tesseract-OCR/tessdata/vie.traineddata", b"vie"),
-                ("Tesseract-OCR/tessdata/eng.traineddata", b"eng"),
-                ("Tesseract-OCR/tessdata/configs.txt", b"not a language"),
-            ],
-        );
-        let info = inspect_zip(&zip_path).unwrap();
-        assert!(info.has_exe);
-        assert_eq!(info.languages, vec!["eng".to_string(), "vie".to_string()]);
-
-        let no_exe = dir.path().join("data-only.zip");
-        make_zip(&no_exe, &[("tessdata/vie.traineddata", b"vie")]);
-        let info = inspect_zip(&no_exe).unwrap();
-        assert!(!info.has_exe);
-        assert_eq!(info.languages, vec!["vie".to_string()]);
-
-        let broken = dir.path().join("broken.zip");
-        fs::write(&broken, b"not a zip file").unwrap();
-        assert!(inspect_zip(&broken).is_err());
-    }
-
-    #[test]
-    fn library_lists_local_packs_and_catalog_statuses() {
-        let dir = tempfile::tempdir().unwrap();
-        let library = dir.path().join("library");
-        fs::create_dir_all(&library).unwrap();
-        make_zip(
-            &library.join("flowly-ocr-vi-fast.zip"),
-            &[
-                ("tesseract.exe", b"exe"),
-                ("tessdata/vie.traineddata", b"vie"),
-                ("tessdata/eng.traineddata", b"eng"),
-            ],
-        );
-        make_zip(
-            &library.join("flowly-ocr-vi-best.zip"),
-            &[("tesseract.exe", b"exe")],
-        );
-        make_zip(
-            &library.join("my-own-pack.zip"),
-            &[
-                ("Tesseract/tesseract.exe", b"exe"),
-                ("Tesseract/tessdata/vie.traineddata", b"vie"),
-            ],
-        );
-        fs::write(library.join("broken.zip"), b"not a zip").unwrap();
-        fs::write(library.join("notes.txt"), b"ignored").unwrap();
-        let installed = InstalledPack {
-            zip_name: "flowly-ocr-vi-fast.zip".into(),
-            catalog_id: Some("tesseract-vie-fast".into()),
-            license: Some("Apache-2.0".into()),
-            source: Some("tesseract-ocr/tesseract + tesseract-ocr/tessdata_fast".into()),
-        };
-
-        let packs = scan_library(&library, Some(&installed));
-        let names: Vec<&str> = packs.iter().map(|pack| pack.file_name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "broken.zip",
-                "flowly-ocr-vi-best.zip",
-                "flowly-ocr-vi-fast.zip",
-                "my-own-pack.zip"
-            ]
-        );
-
-        let broken = &packs[0];
-        assert!(!broken.valid);
-        assert!(broken.problem.is_some());
-        assert!(broken.catalog_id.is_none());
-
-        let best = &packs[1];
-        assert!(!best.valid);
-        assert_eq!(best.catalog_id.as_deref(), Some("tesseract-vie-best"));
-        assert!(best.problem.as_deref().unwrap_or("").contains("vie.traineddata"));
-
-        let fast = &packs[2];
-        assert!(fast.valid);
-        assert!(fast.installed);
-        assert_eq!(fast.catalog_id.as_deref(), Some("tesseract-vie-fast"));
-        assert_eq!(fast.languages, vec!["eng".to_string(), "vie".to_string()]);
-
-        let own = &packs[3];
-        assert!(own.valid);
-        assert!(!own.installed);
-        assert!(own.catalog_id.is_none());
-        assert_eq!(own.languages, vec!["vie".to_string()]);
-
-        let catalog = catalog_entries(Some(&installed), &packs);
-        assert_eq!(catalog.len(), CATALOG.len());
-        let fast_entry = catalog
-            .iter()
-            .find(|entry| entry.id == "tesseract-vie-fast")
-            .unwrap();
-        assert_eq!(fast_entry.status, "active");
-        assert_eq!(
-            fast_entry.local_path.as_deref(),
-            Some(fast.path.as_str())
-        );
-        assert_eq!(fast_entry.license, "Apache-2.0");
-        assert!(fast_entry.languages.contains(&"vie".to_string()));
-        let best_entry = catalog
-            .iter()
-            .find(|entry| entry.id == "tesseract-vie-best")
-            .unwrap();
-        assert_eq!(best_entry.status, "invalid");
-        assert!(best_entry.local_path.is_some());
-
-        // Without a managed pack the valid local zip is just available.
-        let catalog = catalog_entries(None, &packs);
-        let fast_entry = catalog
-            .iter()
-            .find(|entry| entry.id == "tesseract-vie-fast")
-            .unwrap();
-        assert_eq!(fast_entry.status, "available");
-
-        // An empty/missing library folder lists no packs and all catalog
-        // entries stay missing (nothing is ever downloaded automatically).
-        let empty = scan_library(&dir.path().join("nope"), None);
-        assert!(empty.is_empty());
-        let missing = catalog_entries(None, &[]);
-        assert!(missing.iter().all(|entry| entry.status == "missing"));
-        assert!(missing.iter().all(|entry| entry.local_path.is_none()));
-    }
-
-    #[test]
     fn installed_pack_manifest_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
         assert!(read_installed_pack(dir.path()).is_none());
         let pack = InstalledPack {
-            zip_name: "flowly-ocr-vi-fast.zip".into(),
+            name: "Tesseract 5.5.6 + vie/eng (tessdata_fast)".into(),
+            version: Some("5.5.6.20261219".into()),
             catalog_id: Some("tesseract-vie-fast".into()),
             license: Some("Apache-2.0".into()),
             source: Some("tesseract-ocr/tesseract + tesseract-ocr/tessdata_fast".into()),
@@ -1015,6 +1239,93 @@ mod tests {
         write_installed_pack(dir.path(), &pack).unwrap();
         assert_eq!(read_installed_pack(dir.path()).as_ref(), Some(&pack));
         assert!(dir.path().join(PACK_MANIFEST).is_file());
+    }
+
+    #[test]
+    fn auto_install_metadata_is_pinned_and_https() {
+        let info = auto_install_info();
+        assert_eq!(info.version, TESSERACT_BUILD);
+        assert_eq!(info.license, "Apache-2.0");
+        assert!(info.source.contains("tessdata_fast"));
+        assert!(info.source_url.starts_with("https://"));
+        assert_eq!(info.languages, vec!["vie".to_string(), "eng".to_string()]);
+        let expected = SEVENZIP_STANDALONE.byte_size
+            + SEVENZIP_BUNDLE.byte_size
+            + TESSERACT_SIZE
+            + LANG_FILES.iter().map(|file| file.byte_size).sum::<u64>();
+        assert_eq!(info.approx_download_bytes, expected);
+        assert_eq!(total_download_bytes(), expected);
+        for file in [&SEVENZIP_STANDALONE, &SEVENZIP_BUNDLE, &INSTALLER]
+            .into_iter()
+            .chain(LANG_FILES)
+        {
+            assert!(file.url.starts_with("https://"));
+            assert_eq!(file.sha256.len(), 64);
+            assert!(file.sha256.chars().all(|ch| ch.is_ascii_hexdigit()));
+        }
+    }
+
+    #[test]
+    fn verifies_pinned_size_and_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.bin");
+        fs::write(&path, b"abc").unwrap();
+        let good = PinnedFile {
+            file_name: "sample.bin",
+            url: "https://example.invalid/sample.bin",
+            byte_size: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        verify_pinned(&path, &good).unwrap();
+        assert_eq!(
+            sha256_file(&path).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+
+        let wrong_size = PinnedFile { byte_size: 4, ..good };
+        let error = verify_pinned(&path, &wrong_size).unwrap_err();
+        assert!(format!("{error:#}").contains("sai kích thước"));
+
+        let wrong_hash = PinnedFile {
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+            ..good
+        };
+        let error = verify_pinned(&path, &wrong_hash).unwrap_err();
+        assert!(format!("{error:#}").contains("SHA-256"));
+
+        let missing = dir.path().join("missing.bin");
+        assert!(verify_pinned(&missing, &good).is_err());
+    }
+
+    #[test]
+    fn download_pinned_rejects_non_https_and_network_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("file.bin");
+        let insecure = PinnedFile {
+            file_name: "file.bin",
+            url: "http://example.invalid/file.bin",
+            byte_size: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        let error = download_pinned(&insecure, &dest, "stage", "msg", 0, 10, &mut |_| {})
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("HTTPS"));
+        assert!(!dest.exists());
+
+        // A local HTTPS URL that cannot connect must fail cleanly and leave no
+        // partial file behind (uses curl's pinned timeout only for connect).
+        let unreachable = PinnedFile {
+            file_name: "missing.bin",
+            url: "https://127.0.0.1:1/missing.bin",
+            byte_size: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        if cfg!(windows) {
+            let error = download_pinned(&unreachable, &dest, "stage", "msg", 0, 10, &mut |_| {})
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("thất bại"));
+            assert!(!dest.exists());
+        }
     }
 
     #[test]

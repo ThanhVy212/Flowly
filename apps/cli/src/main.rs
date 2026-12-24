@@ -125,7 +125,10 @@ enum Command {
         /// Liệt kê engine/ngôn ngữ OCR đang có.
         #[arg(long)]
         languages: bool,
-        /// Cài gói OCR tiếng Việt (Tesseract) từ file .zip vào thư mục dữ liệu.
+        /// Tự tải và cài Tesseract + vie/eng vào thư mục dữ liệu.
+        #[arg(long)]
+        install: bool,
+        /// Cài gói OCR tiếng Việt từ file .zip có sẵn (nâng cao).
         #[arg(long)]
         install_pack: Option<PathBuf>,
         /// Gỡ gói OCR tiếng Việt đã cài trong thư mục dữ liệu.
@@ -1342,9 +1345,21 @@ fn run() -> Result<()> {
             json,
             text,
             languages,
+            install,
             install_pack,
             remove_pack,
         } => {
+            if install {
+                let mut last_message = String::new();
+                xu_ocr::tesseract::auto_install_with(|progress| {
+                    if progress.message != last_message {
+                        println!("{}", progress.message);
+                        last_message = progress.message;
+                    }
+                })?;
+                print_ocr_status(&xu_ocr::ocr_status());
+                return Ok(());
+            }
             if let Some(zip) = install_pack {
                 let status = xu_ocr::tesseract::install_from_zip(&zip)?;
                 println!("Đã cài gói OCR tiếng Việt.");
@@ -1789,50 +1804,28 @@ fn print_ocr_status(status: &xu_ocr::tesseract::OcrStatus) {
             }
         ),
         None => println!(
-            "Tesseract:   chưa cài (tuỳ chọn). Tải gói rồi cài bằng \
-             `xu ocr --install-pack <file.zip>` hoặc màn Cài đặt trong app."
+            "Tesseract:   chưa cài (tuỳ chọn). Bấm Cài OCR tiếng Việt trong Cài đặt \
+             hoặc chạy `xu ocr --install`."
         ),
     }
     if let Some(installed) = &status.installed_pack {
         println!(
-            "Gói đã cài:  {} ({})",
-            installed.zip_name,
-            installed.catalog_id.as_deref().unwrap_or("gói tự tạo")
+            "Gói đã cài:  {}{}{}",
+            installed.name,
+            installed
+                .version
+                .as_deref()
+                .map(|version| format!(" ({version})"))
+                .unwrap_or_default(),
+            installed
+                .license
+                .as_deref()
+                .map(|license| format!(" · {license}"))
+                .unwrap_or_default()
         );
-    }
-    if !status.library_dir.is_empty() {
-        println!("Thư viện:    {}", status.library_dir);
-    }
-    for entry in &status.catalog {
-        let state = match entry.status.as_str() {
-            "active" => "đang dùng",
-            "available" => "có sẵn trong thư viện",
-            "invalid" => "file không hợp lệ",
-            _ => "chưa có file",
-        };
-        println!(
-            "  - {} [{}] — {}, {} · {} ({state})",
-            entry.name, entry.id, entry.license, entry.approx_size, entry.source
-        );
-    }
-    for pack in &status.library {
-        let state = if pack.installed {
-            "đang cài".to_string()
-        } else if pack.valid {
-            "cài được".to_string()
-        } else {
-            format!("lỗi: {}", pack.problem.as_deref().unwrap_or("không hợp lệ"))
-        };
-        println!(
-            "  · {} ({} KB, {}) — {state}",
-            pack.file_name,
-            (pack.byte_size / 1024).max(1),
-            if pack.languages.is_empty() {
-                "không rõ ngôn ngữ".to_string()
-            } else {
-                pack.languages.join(", ")
-            }
-        );
+        if let Some(source) = &installed.source {
+            println!("Nguồn:       {source}");
+        }
     }
     if status.active == "tesseract" {
         println!(
@@ -1844,7 +1837,7 @@ fn print_ocr_status(status: &xu_ocr::tesseract::OcrStatus) {
             "Đang dùng:   Windows OCR ({}) — dấu tiếng Việt có thể sai.",
             status.active_language.as_deref().unwrap_or("en-US")
         );
-        println!("Xem docs/ocr-pack.md để cài gói OCR tiếng Việt (Tesseract) tuỳ chọn.");
+        println!("Chạy `xu ocr --install` để tự cài Tesseract tiếng Việt (tuỳ chọn).");
     }
 }
 

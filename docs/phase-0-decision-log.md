@@ -357,7 +357,8 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   `--remove-pack` xoá sạch, về lại Windows OCR. Zip lỗi bị từ chối, không để
   sót thư mục staging.
 - Chưa làm: PaddleOCR; chưa duyệt nhãn 10 ảnh để chốt % chính xác; bản build
-  chính thức không kèm gói (đúng yêu cầu).
+  chính thức không kèm gói (đúng yêu cầu). (Cài bằng 1 nút tự tải: xem D29;
+  thư viện zip/hướng dẫn tải thủ công đã bỏ khỏi UI.)
 
 ## D27. Hóa đơn điện tử + chi tiết giao dịch (schema v4)
 
@@ -419,7 +420,8 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   `TxnDetails` lazy-load `readReceiptImage` trả data URL base64 (tự viết
   encoder, không thêm crate) và hiện nút "Xem ảnh hóa đơn gốc" ở Tổng
   quan/Chờ duyệt/Báo cáo. Ảnh gốc trên đĩa không bị sửa/xoá.
-- **Thư viện gói OCR (#3)**: `xu-ocr::tesseract` quét thư viện cục bộ
+- **Thư viện gói OCR (#3, đã được D29 thay thế giao diện)**: `xu-ocr::tesseract`
+  quét thư viện cục bộ
   `%APPDATA%\xu\ocr\library` (tối đa 100 zip) + danh mục gợi ý
   `tesseract-vie-fast` / `tesseract-vie-best` (nguồn `tesseract-ocr`,
   Apache-2.0, kích thước, tên file `flowly-ocr-vi-fast.zip` /
@@ -437,6 +439,48 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
 - Kiểm chứng test: `xu-ocr` 37 unit + 1 `tests/ocr_local.rs`; `xu-storage`
   16; `xu-backup` 5; `xu-domain` 26; `xu-analytics` 10; `xu-ingest` 32;
   `svelte-check` 0 lỗi/0 cảnh báo. (Build/smoke exe ghi ở báo cáo bàn giao.)
+
+## D29. OCR tiếng Việt: bỏ thư viện/hướng dẫn zip, chỉ còn 1 nút tự tải và cài
+
+- Yêu cầu người dùng thay đổi D28 #3: bỏ phần hướng dẫn “thư viện gói OCR”
+  (tải về, tạo zip, chép `.zip` vào thư mục); màn Cài đặt chỉ hiện **1 nút
+  cài**, người dùng bấm là app **tự cài luôn**. Quyết định cũ “không tự tải”
+  được thay thế có kiểm soát: chỉ tải khi người dùng bấm nút (hoặc chạy
+  `xu ocr --install`), luôn HTTPS, kiểm kích thước + SHA-256 cố định, báo tiến
+  độ/lỗi rõ ràng.
+- **Cách làm**: `xu-ocr::tesseract::auto_install_with(progress)` tải (bằng
+  `curl.exe` có sẵn Windows, ẩn cửa sổ, có timeout) các file pinned:
+  Tesseract 5.5.6 official installer
+  `tesseract-ocr-w64-setup-5.5.6.20261219.exe` (20 531 742 B, SHA-256
+  `094084a2…1d7e8`), 7-Zip 26.06 `7zr.exe` (600 064 B) + `7z2606-x64.exe`
+  (1 659 704 B), `vie.traineddata` (531 275 B) + `eng.traineddata` (4 113 088 B)
+  từ `tessdata_fast` commit `87416418657359cb625c412a48b6e1d6d41c29bd`. Mỗi
+  file sai kích thước/SHA-256 bị xoá và báo lỗi; gói cũ giữ nguyên.
+- **Không chạy bộ cài NSIS**: thử nghiệm cho thấy installer xin quyền admin
+  (`requestedExecutionLevel highestAvailable`, lỗi 740 khi không nâng quyền)
+  và silent install/uninstall còn đụng registry/shortcut. Thay vào đó dùng
+  `7zr.exe`/`7z.exe` chính thức (đã kiểm hash) giải nén installer vào thư mục
+  tạm, chỉ chép runtime portable (`tesseract.exe`, DLL, configs, tài liệu) sang
+  `tesseract.new-<pid>` + `vie`/`eng`, chạy thử `--list-langs` phải có `vie`,
+  ghi `flowly-pack.json`, rồi đổi tên thay thế `%APPDATA%\xu\ocr\tesseract`.
+  Không cần quyền admin, không registry, không Start Menu, không sót thư mục
+  tạm. Gỡ bằng nút *Gỡ OCR tiếng Việt* (`remove_pack`) hoặc CLI `--remove-pack`.
+- **UI**: `settings/+page.svelte` chỉ còn trạng thái engine gọn và 1 nút *Cài
+  OCR tiếng Việt* (khi đã cài: *Gỡ OCR tiếng Việt*); bỏ hẳn thư viện/danh
+  mục/hướng dẫn zip/chọn file. Tauri command async `install_ocr_pack_auto`
+  (`spawn_blocking`) phát event `ocr-install-progress`; `backend.ts` có
+  `installOcrAuto(onProgress)`. `OcrStatus` thêm `installInfo`; bỏ
+  `libraryDir/library/catalog` khỏi DTO. CLI `xu ocr --install`; đường nâng
+  cao `--install-pack <zip>` vẫn giữ trong core/CLI nhưng không hiện UI.
+- **Kiểm chứng trên máy này (23–24/12/2026)**: `xu ocr --install` từ
+  `%APPDATA%\xu\ocr` sạch → 13,2 giây, cài đủ ~77,8 MB, `xu ocr --languages`
+  báo `Tesseract v5.5.6.20261219` + `eng, vie`, `vi-VN (Tesseract)`; không có
+  registry `HKCU\Software\Tesseract-OCR` / Uninstall / Start Menu; đọc thử ảnh
+  hóa đơn thật bằng Tesseract `vie` chạy được (2 s). Test `xu-ocr` 37 pass
+  (metadata/hash, zip lỗi giữ gói cũ, manifest, gỡ gói); `svelte-check` 0 lỗi.
+  (Smoke UI/installer build ghi ở báo cáo bàn giao.)
+- Chưa làm: ký số kiểm tra nhà phát hành (dựa pinned SHA-256); cache tải lại
+  để cài offline; mirror nội bộ.
 
 ## Quyết định còn mở
 

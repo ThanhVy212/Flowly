@@ -1,11 +1,11 @@
-# OCR tiếng Việt tuỳ chọn (Tesseract)
+# OCR tiếng Việt tuỳ chọn (Tesseract) — cài bằng 1 nút
 
 Windows 11 **không phát hành gói OCR `vi-VN`** (xem
 [`phase-0-decision-log.md`](phase-0-decision-log.md) D25), nên engine
 `Windows.Media.Ocr` có sẵn chỉ đọc được với `en-US`: số tiền/ngày thường đúng
 nhưng **mất dấu tiếng Việt**. Flowly vẫn chạy tốt nếu không cài gì thêm; phần
-dưới là gói **tuỳ chọn**, cài và gỡ riêng, không kèm trong bộ cài chính thức
-và không tự tải gì từ mạng.
+dưới là gói **tuỳ chọn**, cài và gỡ riêng, **không kèm trong bộ cài chính thức**
+và **không tự tải gì từ mạng cho tới khi người dùng bấm nút cài** (D29).
 
 ## Thứ tự ưu tiên engine
 
@@ -19,106 +19,75 @@ và không tự tải gì từ mạng.
 khi chạy thì quay về Windows OCR và ghi cảnh báo trong kết quả đọc hóa đơn.
 Lệnh `xu ocr --languages` in đúng engine đang dùng.
 
-## Thư viện gói OCR tiếng Việt (cục bộ, không tự tải)
+## Cài bằng 1 nút trong Cài đặt
 
-Thay vì chỉ chọn file zip đơn lẻ, Flowly có **thư viện gói** trong **Cài đặt →
-OCR tiếng Việt (tuỳ chọn) → Thư viện gói OCR tiếng Việt**:
+Màn **Cài đặt → OCR tiếng Việt (tuỳ chọn)** chỉ có một nút **Cài OCR tiếng
+Việt** (khi chưa cài) hoặc **Gỡ OCR tiếng Việt** (khi đã cài gói của Flowly):
 
-- **Danh mục gói gợi ý** (metadata dựng sẵn trong app, không tải mạng):
+- Bấm **Cài OCR tiếng Việt** → app tự tải, kiểm tra, giải nén và cài gói vào
+  `%APPDATA%\xu\ocr\tesseract`; thanh tiến độ hiện từng bước và lỗi cụ thể nếu
+  có. Không cần tự tìm/tải/tạo/chép file `.zip`; không cần đổi ngôn ngữ Windows.
+- Không tải trước, không tải ngầm: mạng chỉ được gọi khi người dùng bấm nút
+  (hoặc chạy `xu ocr --install`).
+- Cài xong, engine đọc hóa đơn chuyển sang `vi-VN (Tesseract)` với `vie+eng`.
+- Bấm **Gỡ OCR tiếng Việt** → xoá `%APPDATA%\xu\ocr\tesseract`, app quay về
+  Windows OCR. Tesseract cài trên hệ thống (nếu có) không bị đụng tới.
 
-  | Mã | Gói | Nguồn | Ngôn ngữ | Giấy phép | Kích thước ước tính |
-  | --- | --- | --- | --- | --- | --- |
-  | `tesseract-vie-fast` | Tesseract + `vie` (`tessdata_fast`) | `tesseract-ocr/tesseract` + `tesseract-ocr/tessdata_fast` | `vie`, `eng` | Apache-2.0 | ~25–40 MB |
-  | `tesseract-vie-best` | Tesseract + `vie` (`tessdata_best`) | `tesseract-ocr/tesseract` + `tesseract-ocr/tessdata_best` | `vie`, `eng` | Apache-2.0 | ~50–70 MB |
+### Nguồn tải cố định (pinned)
 
-  Mỗi mục hiển thị nguồn, giấy phép, ngôn ngữ, kích thước và trạng thái:
-  **Đang dùng** / **Có sẵn trong thư viện** / **File trong thư viện không hợp lệ**
-  / **Chưa có file trong thư viện**. App **không có nút tải tự động**; nguồn chỉ
-  để tham khảo.
+Mọi file đều tải qua **HTTPS** bằng `curl.exe` có sẵn của Windows (Windows 10
+1803+), và **kiểm tra kích thước + SHA-256** trước khi dùng; file sai kích
+thước/hash bị xoá và báo lỗi, gói cũ (nếu có) giữ nguyên.
 
-- **Thư mục thư viện:** `%APPDATA%\xu\ocr\library`. App quét các file `.zip` ở
-  đây (tối đa 100 file) và kiểm tra cấu trúc zip mà không giải nén:
-  `tesseract.exe` + `tessdata/vie.traineddata` (có thể kèm `eng`/`osd`, bọc
-  trong một thư mục con cũng được). File hợp lệ có nút **Cài gói này**.
-- **Gói tự tạo/khác:** đặt file `.zip` bất kỳ vào thư mục thư viện, hoặc bấm
-  **Cài gói OCR từ file .zip…** để chọn ở bất kỳ đâu. Gói không khớp danh mục
-  vẫn cài được (hiển thị ở danh sách *File trong thư viện*).
-- **Metadata gói đã cài:** sau khi cài thành công, Flowly ghi
-  `%APPDATA%\xu\ocr\tesseract\flowly-pack.json` (tên zip gốc, mã danh mục,
-  giấy phép, nguồn) để hiển thị *Gói đã cài* và đánh dấu **Đang dùng**. Gỡ gói
-  sẽ xoá cả thư mục này.
-- **CLI:** `xu ocr --languages` in thêm gói đã cài, thư mục thư viện, trạng thái
-  từng mục danh mục và từng file `.zip` trong thư viện; `xu ocr --install-pack
-  <file.zip>` nhận cả đường dẫn trong thư viện; `xu ocr --remove-pack` gỡ gói
-  Flowly quản lý.
+| File | Nguồn | Kích thước | SHA-256 |
+| --- | --- | --- | --- |
+| `tesseract-ocr-w64-setup-5.5.6.20261219.exe` | GitHub `tesseract-ocr/tesseract` tag `5.5.6` | 20 531 742 | `094084a2c183be3b2d834ae5e15a942ebb85695ea164b1364e50d650c931d7e8` |
+| `7zr.exe` | GitHub `ip7z/7zip` tag `26.06` | 600 064 | `e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc` |
+| `7z2606-x64.exe` | GitHub `ip7z/7zip` tag `26.06` | 1 659 704 | `9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec` |
+| `vie.traineddata` | `tesseract-ocr/tessdata_fast` commit `87416418657359cb625c412a48b6e1d6d41c29bd` | 531 275 | `79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1` |
+| `eng.traineddata` | `tesseract-ocr/tessdata_fast` commit `87416418657359cb625c412a48b6e1d6d41c29bd` | 4 113 088 | `7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2` |
 
-## Cách A — cài Tesseract lên máy (không qua Flowly)
+Tổng tải khoảng **26,2 MB**; gói cài xong trong `%APPDATA%\xu\ocr\tesseract`
+khoảng **74 MB** (chỉ `tesseract.exe`, DLL, `tessdata/configs`,
+`tessdata/tessconfigs`, `tessdata/pdf.ttf`, tài liệu giấy phép, `vie`/`eng` và
+`flowly-pack.json`; không cài `osd`, không kèm công cụ phụ).
 
-1. Cài Tesseract 5 cho Windows (ví dụ `winget install UB-Mannheim.TesseractOCR`
-   hoặc bản cài trên GitHub `UB-Mannheim/tesseract`).
-2. Chép `vie.traineddata` (bộ
-   [`tessdata_fast`](https://github.com/tesseract-ocr/tessdata_fast) hoặc
-   `tessdata_best`) vào `<thư mục Tesseract>\tessdata\`.
-3. Mở **Cài đặt** trong Flowly → mục *OCR tiếng Việt (tuỳ chọn)* báo đang dùng
-   `vi-VN (Tesseract)`. Gỡ bằng trình gỡ cài đặt của Tesseract.
+### Cách cài an toàn
 
-## Cách B — gói `.zip` riêng cho Flowly / thư viện
+- Tải vào thư mục tạm trong `%APPDATA%\xu\ocr`, kiểm SHA-256/kích thước từng
+  file rồi mới dùng.
+- **Không chạy bộ cài Tesseract** (nên không cần quyền admin/UAC, không đổi
+  registry, không tạo shortcut Start Menu): dùng `7zr.exe` + `7z.exe` chính thức
+  đã kiểm hash để giải nén gói NSIS vào thư mục tạm.
+- Chỉ chép runtime portable sang `tesseract.new-<pid>`; chạy thử
+  `tesseract.exe --list-langs` phải có `vie`; ghi `flowly-pack.json`; sau đó
+  mới đổi tên thay thế gói cũ. Lỗi giữa chừng không làm mất gói đang chạy và
+  không để sót thư mục tạm.
+- Ảnh được chuyển tạm sang PNG (hỗ trợ cả WebP) rồi đưa cho
+  `tesseract ... -l vie+eng --psm 6 stdout`; không ghi log ảnh, không gửi ảnh
+  lên mạng.
 
-Gói là một file zip chứa:
-
-```
-tesseract.exe
-*.dll                  (các DLL nằm cùng thư mục tesseract.exe)
-tessdata/vie.traineddata
-tessdata/eng.traineddata   (tuỳ chọn)
-tessdata/osd.traineddata   (tuỳ chọn)
-```
-
-Các file có thể bọc trong một thư mục con (ví dụ `Tesseract-OCR/`) — Flowly tự
-nhận. Nếu đã có Tesseract cài trên máy, tạo gói bằng script (PowerShell 5+):
+## CLI và cách nâng cao
 
 ```powershell
-# Tạo thẳng vào thư viện để app nhận diện gói tessdata_fast:
-.\scripts\make-ocr-pack.ps1 `
-  -TesseractDir "C:\Program Files\Tesseract-OCR" `
-  -Out "$env:APPDATA\xu\ocr\library\flowly-ocr-vi-fast.zip"
-
-# Hoặc bản tessdata_best:
-.\scripts\make-ocr-pack.ps1 `
-  -TesseractDir "C:\Program Files\Tesseract-OCR" `
-  -TrainedDataDir "C:\tessdata_best" `
-  -Out "$env:APPDATA\xu\ocr\library\flowly-ocr-vi-best.zip"
+xu ocr --languages        # engine/ngôn ngữ OCR đang có
+xu ocr --install          # tự tải + cài Tesseract kèm vie/eng (giống nút trong Cài đặt)
+xu ocr --remove-pack      # gỡ gói Flowly quản lý
 ```
 
-Tên file `flowly-ocr-vi-fast.zip` / `flowly-ocr-vi-best.zip` (hoặc
-`flowly-ocr-vi.zip`) khớp danh mục gợi ý; tên khác vẫn cài được như **gói tự
-tạo**. Mở lại **Cài đặt** để thấy trạng thái mới, bấm **Cài gói này từ thư
-viện** hoặc **Cài gói OCR từ file .zip…** (chọn file vừa tạo). Hoặc CLI:
-`xu ocr --install-pack flowly-ocr-vi-fast.zip`.
-
-Gỡ trong app: **Cài đặt → Gỡ gói OCR của Flowly** (xoá
-`%APPDATA%\xu\ocr\tesseract`, không đụng Tesseract cài trên máy; file zip
-trong thư viện vẫn giữ nguyên để cài lại).
-Hoặc CLI: `xu ocr --remove-pack`.
-
-An toàn khi cài:
-
-- chỉ giải nén vào thư mục tạm `%APPDATA%\xu\ocr\tesseract.new-<pid>`, từ chối
-  đường dẫn tuyệt đối/`..`, giới hạn 512 MB / 5 000 file, bỏ qua file nằm ngoài
-  thư mục chứa `tesseract.exe`;
-- chạy thử `tesseract.exe --list-langs` và chỉ thay gói cũ khi bản mới có `vie`;
-  gói cũ đang dùng không bị xoá nếu file zip lỗi; lỗi không để sót thư mục tạm;
-- quét thư viện chỉ đọc central directory của zip, không giải nén, không thực
-  thi file nào cho tới khi người dùng bấm cài;
-- ảnh được chuyển tạm sang PNG (hỗ trợ cả WebP) rồi đưa cho `tesseract ... -l
-  vie+eng --psm 6 stdout`; không ghi log ảnh, không gọi mạng.
+Người dùng nâng cao vẫn có thể tự cài Tesseract 5 + `vie.traineddata` lên máy
+(app tự nhận) hoặc cài từ file `.zip` đóng gói sẵn bằng
+`xu ocr --install-pack <file.zip>` (gói cần `tesseract.exe` + các DLL +
+`tessdata/vie.traineddata`, có thể bọc trong một thư mục con; script tham khảo
+`scripts/make-ocr-pack.ps1`). Đây chỉ là đường CLI nâng cao, không hiển thị
+trong giao diện; giao diện chỉ có nút cài tự động.
 
 ## Giấy phép
 
-Tesseract và các file `*.traineddata` dùng giấy phép Apache-2.0. Chúng **không**
-nằm trong repo hay bộ cài Flowly; người dùng tự tải và tự chịu trách nhiệm về
-bản Tesseract mình cài (nên tải từ bản phát hành chính thức của UB Mannheim /
-`tesseract-ocr`). Ứng dụng không tải thay bất kỳ gói/dữ liệu nào.
+Tesseract, `traineddata` và 7-Zip đều là phần mềm mã nguồn mở (Tesseract và
+`tessdata_fast`: Apache-2.0; 7-Zip: LGPL/BSD). Chúng **không** nằm trong repo
+hay bộ cài Flowly; app chỉ tải từ bản phát hành chính thức ở trên khi người dùng
+bấm nút cài, sau khi kiểm hash cố định.
 
 ## Kiểm tra nhanh
 

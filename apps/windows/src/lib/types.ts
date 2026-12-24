@@ -292,35 +292,28 @@ export interface TesseractStatusDto {
 }
 
 export interface InstalledOcrPackDto {
-  zipName: string;
+  name: string;
+  version: string | null;
   catalogId: string | null;
   license: string | null;
   source: string | null;
 }
 
-export interface OcrLibraryPackDto {
-  fileName: string;
-  path: string;
-  byteSize: number;
-  languages: string[];
-  valid: boolean;
-  problem: string | null;
-  catalogId: string | null;
-  installed: boolean;
-}
-
-export interface OcrCatalogEntryDto {
-  id: string;
-  name: string;
-  description: string;
-  languages: string[];
+export interface OcrInstallInfoDto {
+  packageName: string;
+  version: string;
   license: string;
   source: string;
   sourceUrl: string;
-  approxSize: string;
-  fileNames: string[];
-  status: 'active' | 'available' | 'invalid' | 'missing' | string;
-  localPath: string | null;
+  approxDownloadBytes: number;
+  languages: string[];
+}
+
+export interface OcrInstallProgressDto {
+  stage: string;
+  message: string;
+  downloadedBytes: number;
+  totalBytes: number;
 }
 
 export interface OcrStatusDto {
@@ -330,10 +323,8 @@ export interface OcrStatusDto {
   activeLanguage: string | null;
   packDir: string | null;
   packManaged: boolean;
-  libraryDir: string;
-  library: OcrLibraryPackDto[];
-  catalog: OcrCatalogEntryDto[];
   installedPack: InstalledOcrPackDto | null;
+  installInfo: OcrInstallInfoDto;
 }
 
 export interface ParsedNotificationDto {

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { todayIso } from './format';
 import * as demo from './mock';
@@ -11,6 +12,7 @@ import type {
   FxRateDto,
   ImportPreviewDto,
   ImportReportDto,
+  OcrInstallProgressDto,
   OcrStatusDto,
   SaveProfileInput,
   StatementHeadDto,
@@ -238,8 +240,20 @@ export async function ocrStatus(): Promise<OcrStatusDto> {
   return call<OcrStatusDto>('ocr_status');
 }
 
-export async function installOcrPack(file: string): Promise<OcrStatusDto> {
-  return call<OcrStatusDto>('install_ocr_pack', { file });
+export async function installOcrAuto(
+  onProgress?: (progress: OcrInstallProgressDto) => void
+): Promise<OcrStatusDto> {
+  let unlisten: (() => void) | null = null;
+  if (onProgress) {
+    unlisten = await listen<OcrInstallProgressDto>('ocr-install-progress', (event) => {
+      onProgress(event.payload);
+    });
+  }
+  try {
+    return await call<OcrStatusDto>('install_ocr_pack_auto');
+  } finally {
+    unlisten?.();
+  }
 }
 
 export async function removeOcrPack(): Promise<OcrStatusDto> {

@@ -158,9 +158,10 @@ dấu tiếng Việt có thể sai. Kiểm tra bằng `xu ocr --languages`. Đo 
 với `en-US`: ngày 5/10, tổng tiền 5/10, người bán 10/10, VAT 1/10.
 
 Muốn đọc dấu chính xác: cài **gói Tesseract tiếng Việt tuỳ chọn** (không kèm
-bộ cài, không tự tải — xem [`docs/ocr-pack.md`](../ocr-pack.md)): màn **Cài đặt**
-→ *Cài gói OCR từ file .zip…* hoặc tự cài Tesseract + `vie.traineddata` lên máy
-để app tự nhận. Đo với Tesseract 5.4 + `vie` (`tessdata_fast`) trên cùng 10 ảnh:
+bộ cài; chỉ tải khi bấm nút — xem [`docs/ocr-pack.md`](../ocr-pack.md)): màn
+**Cài đặt** → *OCR tiếng Việt (tuỳ chọn)* → bấm **Cài OCR tiếng Việt** để app tự
+tải/kiểm hash/cài (hoặc tự cài Tesseract + `vie.traineddata` lên máy để app tự
+nhận). Đo với Tesseract 5.4 + `vie` (`tessdata_fast`) trên cùng 10 ảnh:
 ngày 5/10, tổng tiền 8/10 (2 ảnh còn đọc sai chữ số), tên người bán giữ dấu tốt
 hơn. Gỡ gói bằng nút trong Cài đặt hoặc `xu ocr --remove-pack`.
 
