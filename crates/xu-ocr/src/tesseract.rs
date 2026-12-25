@@ -18,7 +18,7 @@
 //! keeps using Windows OCR.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -39,11 +39,9 @@ const MAX_PACK_ENTRIES: usize = 5_000;
 const TESSERACT_VERSION: &str = "5.5.6";
 const TESSERACT_BUILD: &str = "5.5.6.20261219";
 const TESSERACT_ASSET: &str = "tesseract-ocr-w64-setup-5.5.6.20261219.exe";
-const TESSERACT_URL: &str =
-    "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.6/tesseract-ocr-w64-setup-5.5.6.20261219.exe";
+const TESSERACT_URL: &str = "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.6/tesseract-ocr-w64-setup-5.5.6.20261219.exe";
 const TESSERACT_SIZE: u64 = 20_531_742;
-const TESSERACT_SHA256: &str =
-    "094084a2c183be3b2d834ae5e15a942ebb85695ea164b1364e50d650c931d7e8";
+const TESSERACT_SHA256: &str = "094084a2c183be3b2d834ae5e15a942ebb85695ea164b1364e50d650c931d7e8";
 
 /// Pinned `tesseract-ocr/tessdata_fast` commit (`main` on 2024-08-01).
 const TESSDATA_SOURCE: &str = "tesseract-ocr/tessdata_fast";
@@ -192,20 +190,30 @@ pub struct Engine {
 
 impl Engine {
     pub fn has_vietnamese(&self) -> bool {
-        self.languages.iter().any(|lang| lang.eq_ignore_ascii_case("vie"))
+        self.languages
+            .iter()
+            .any(|lang| lang.eq_ignore_ascii_case("vie"))
     }
 
     fn language_arg(&self) -> String {
-        let has = |tag: &str| self.languages.iter().any(|lang| lang.eq_ignore_ascii_case(tag));
+        let has = |tag: &str| {
+            self.languages
+                .iter()
+                .any(|lang| lang.eq_ignore_ascii_case(tag))
+        };
         match (has("vie"), has("eng")) {
             (true, true) => "vie+eng".to_string(),
             (true, false) => "vie".to_string(),
             (false, true) => "eng".to_string(),
-            (false, false) => self.languages.first().cloned().unwrap_or_else(|| "eng".to_string()),
+            (false, false) => self
+                .languages
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "eng".to_string()),
         }
     }
 
-    fn language_label(&self) -> String {
+    pub(crate) fn language_label(&self) -> String {
         if self.has_vietnamese() {
             "vi-VN (Tesseract)".to_string()
         } else {
@@ -247,9 +255,7 @@ fn total_download_bytes() -> u64 {
 /// Catalog of what the single Install button downloads (pinned URLs/hashes).
 pub fn auto_install_info() -> AutoInstallInfo {
     AutoInstallInfo {
-        package_name: format!(
-            "Tesseract {TESSERACT_VERSION} + vie/eng (tessdata_fast)"
-        ),
+        package_name: format!("Tesseract {TESSERACT_VERSION} + vie/eng (tessdata_fast)"),
         version: TESSERACT_BUILD.to_string(),
         license: "Apache-2.0".to_string(),
         source: format!("tesseract-ocr/tesseract + {TESSDATA_SOURCE}"),
@@ -291,7 +297,9 @@ pub fn discover() -> Vec<Engine> {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         if !local.trim().is_empty() {
             candidates.push((
-                Path::new(local.trim()).join("Programs").join("Tesseract-OCR"),
+                Path::new(local.trim())
+                    .join("Programs")
+                    .join("Tesseract-OCR"),
                 "system",
             ));
         }
@@ -379,7 +387,10 @@ fn version_of(exe: &Path) -> Option<String> {
 }
 
 fn list_languages(exe: &Path, tessdata: Option<&Path>) -> Option<Vec<String>> {
-    let output = base_command(exe, tessdata).arg("--list-langs").output().ok()?;
+    let output = base_command(exe, tessdata)
+        .arg("--list-langs")
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -403,25 +414,73 @@ fn list_languages(exe: &Path, tessdata: Option<&Path>) -> Option<Vec<String>> {
     Some(languages)
 }
 
-/// OCR an image with Tesseract. The image is re-encoded to PNG first so WebP
-/// receipts work even when Leptonica was built without WebP support.
-pub fn recognize(engine: &Engine, image_path: &Path) -> Result<(String, String)> {
-    let image = image::open(image_path)
+/// OCR an image with Tesseract across several preprocessed passes.
+///
+/// One raw Tesseract pass (`--psm 6` on the original photo) reads poorly on
+/// real receipts: tiny thermal text, symptoms like a skewed photo or coloured
+/// paper, and table columns need different zoom/contrast/PSM variants. This
+/// builds the same upscaled colour/contrast/min-channel passes used by the
+/// Windows backend and fuses their text in [`crate::fuse_receipt_texts`].
+///
+/// The images are written as temporary PNGs so WebP receipts work even when
+/// Leptonica was built without WebP support.
+pub fn recognize_passes(engine: &Engine, image_path: &Path) -> Result<Vec<String>> {
+    let original = image::open(image_path)
         .with_context(|| format!("không đọc được ảnh: {}", image_path.display()))?;
-    let mut temp = tempfile::Builder::new()
+    let temp = tempfile::Builder::new()
         .prefix("flowly-ocr-")
-        .suffix(".png")
-        .tempfile()
-        .context("không tạo được file tạm cho OCR")?;
-    image
-        .write_to(&mut temp, image::ImageFormat::Png)
-        .context("không chuyển được ảnh sang PNG")?;
-    temp.flush().ok();
+        .tempdir()
+        .context("không tạo được thư mục tạm cho OCR")?;
 
+    let (color_1200, _, _) = crate::preprocess::prepare_image(&original, 1200);
+    let (color_2000, _, _) = crate::preprocess::prepare_image(&original, 2000);
+    let (enhanced, _, _) = crate::preprocess::prepare_enhanced(&original, false);
+    let (enhanced_clean, _, _) = crate::preprocess::prepare_enhanced(&original, true);
+    let (min_channel, _, _) = crate::preprocess::prepare_min(&original);
+
+    // PSM 4 (single column of variable-size text) reads receipt tables and
+    // e-invoice forms best; PSM 6 (uniform block) recovers numbered rows and
+    // totals that PSM 4 splits apart (e.g. `Giờ vào`/`Giờ ra` merging lines).
+    let passes: [(&str, &image::DynamicImage, &str); 6] = [
+        ("p1200-psm4", &color_1200, "4"),
+        ("p1200-psm6", &color_1200, "6"),
+        ("p2000-psm4", &color_2000, "4"),
+        ("enhanced-psm4", &enhanced, "4"),
+        ("enhanced-clean-psm4", &enhanced_clean, "4"),
+        ("min-psm4", &min_channel, "4"),
+    ];
+    let language = engine.language_arg();
+    let mut texts = Vec::with_capacity(passes.len());
+    let mut errors = Vec::new();
+    for (index, (name, image, psm)) in passes.into_iter().enumerate() {
+        let png = temp.path().join(format!("{index}-{name}.png"));
+        image
+            .save_with_format(&png, image::ImageFormat::Png)
+            .with_context(|| format!("không ghi được file tạm cho OCR ({name})"))?;
+        match run_tesseract(engine, &png, psm, &language) {
+            Ok(text) if !text.trim().is_empty() => texts.push(text),
+            Ok(_) => {}
+            Err(error) => errors.push(format!("{name}: {error:#}")),
+        }
+    }
+    if texts.is_empty() {
+        bail!(
+            "Tesseract không đọc được ảnh{}",
+            if errors.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", errors.join("; "))
+            }
+        );
+    }
+    Ok(texts)
+}
+
+fn run_tesseract(engine: &Engine, image: &Path, psm: &str, language: &str) -> Result<String> {
     let output = base_command(&engine.exe, engine.tessdata.as_deref())
-        .arg(temp.path())
+        .arg(image)
         .arg("stdout")
-        .args(["--psm", "6", "-l", &engine.language_arg()])
+        .args(["--psm", psm, "-l", language, "--dpi", "300"])
         .output()
         .with_context(|| format!("không chạy được {}", engine.exe.display()))?;
     if !output.status.success() {
@@ -433,8 +492,7 @@ pub fn recognize(engine: &Engine, image_path: &Path) -> Result<(String, String)>
             detail
         );
     }
-    let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
-    Ok((text, engine.language_label()))
+    Ok(String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"))
 }
 
 /// Snapshot used by the Settings screen and `xu ocr --languages`.
@@ -463,10 +521,17 @@ pub fn status() -> OcrStatus {
     OcrStatus {
         windows_languages,
         tesseract,
-        active: if active.is_some() { "tesseract" } else { "windows" }.to_string(),
+        active: if active.is_some() {
+            "tesseract"
+        } else {
+            "windows"
+        }
+        .to_string(),
         active_language,
         pack_dir: pack_dir.map(|dir| dir.display().to_string()),
-        pack_managed: active.map(|engine| engine.source == "managed").unwrap_or(false),
+        pack_managed: active
+            .map(|engine| engine.source == "managed")
+            .unwrap_or(false),
         installed_pack,
         install_info: auto_install_info(),
     }
@@ -669,9 +734,7 @@ fn report<F: FnMut(InstallProgress)>(
 
 fn curl_exe() -> PathBuf {
     if let Ok(root) = std::env::var("SystemRoot") {
-        let candidate = Path::new(root.trim())
-            .join("System32")
-            .join("curl.exe");
+        let candidate = Path::new(root.trim()).join("System32").join("curl.exe");
         if candidate.is_file() {
             return candidate;
         }
@@ -751,9 +814,7 @@ fn download_pinned<F: FnMut(InstallProgress)>(
         }
         if last_report.elapsed() >= Duration::from_millis(120) {
             let current = fs::metadata(dest).map(|meta| meta.len()).unwrap_or(0);
-            let shown = base
-                .saturating_add(current.min(file.byte_size))
-                .min(total);
+            let shown = base.saturating_add(current.min(file.byte_size)).min(total);
             report(progress, stage, message, shown, total);
             last_report = Instant::now();
         }
@@ -902,8 +963,7 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
 /// Copy only the portable runtime (exe, DLLs, configs, license docs) out of
 /// the temporary NSIS installation. Language data comes from our pinned files.
 fn copy_portable_runtime(setup_dir: &Path, dest: &Path) -> Result<()> {
-    fs::create_dir_all(dest.join("tessdata"))
-        .context("không tạo được thư mục gói OCR")?;
+    fs::create_dir_all(dest.join("tessdata")).context("không tạo được thư mục gói OCR")?;
     let entries = fs::read_dir(setup_dir)
         .with_context(|| format!("không đọc được thư mục cài tạm {}", setup_dir.display()))?;
     for entry in entries {
@@ -914,9 +974,8 @@ fn copy_portable_runtime(setup_dir: &Path, dest: &Path) -> Result<()> {
         let name = entry.file_name();
         let lower = name.to_string_lossy().to_ascii_lowercase();
         if lower == "tesseract.exe" || lower.ends_with(".dll") {
-            fs::copy(entry.path(), dest.join(&name)).with_context(|| {
-                format!("không chép được {}", entry.path().display())
-            })?;
+            fs::copy(entry.path(), dest.join(&name))
+                .with_context(|| format!("không chép được {}", entry.path().display()))?;
         }
     }
     for sub in ["doc", "tessdata/configs", "tessdata/tessconfigs"] {
@@ -998,9 +1057,7 @@ fn install_from_zip_at(zip_path: &Path, root: &Path) -> Result<()> {
         let engine = probe(&staging, "managed")
             .ok_or_else(|| anyhow!("gói OCR không chạy được (thiếu tesseract.exe hoặc DLL)"))?;
         if !engine.has_vietnamese() {
-            bail!(
-                "gói OCR thiếu tessdata/vie.traineddata nên không đọc được dấu tiếng Việt"
-            );
+            bail!("gói OCR thiếu tessdata/vie.traineddata nên không đọc được dấu tiếng Việt");
         }
         write_installed_pack(&staging, &recorded_pack)?;
         swap_pack(&staging, &root.join(PACK_DIR))?;
@@ -1043,7 +1100,11 @@ fn pack_prefix(names: &[String]) -> Option<String> {
                 Some(index) => normalized[..=index].to_string(),
                 None => String::new(),
             };
-            if best.as_ref().map(|(best_depth, _)| depth < *best_depth).unwrap_or(true) {
+            if best
+                .as_ref()
+                .map(|(best_depth, _)| depth < *best_depth)
+                .unwrap_or(true)
+            {
                 best = Some((depth, prefix));
             }
         }
@@ -1090,10 +1151,7 @@ pub fn extract_pack(zip_path: &Path, dest: &Path) -> Result<()> {
             bail!("gói OCR chứa đường dẫn không an toàn: {raw_name}");
         }
         let normalized = normalize_entry(&raw_name);
-        if !normalized
-            .to_ascii_lowercase()
-            .starts_with(&prefix_lower)
-        {
+        if !normalized.to_ascii_lowercase().starts_with(&prefix_lower) {
             continue;
         }
         let relative = &normalized[prefix.len()..];
@@ -1114,7 +1172,10 @@ pub fn extract_pack(zip_path: &Path, dest: &Path) -> Result<()> {
         }
         total = total.saturating_add(entry.size());
         if total > MAX_PACK_BYTES {
-            bail!("gói OCR quá lớn (giải nén vượt quá {} MB)", MAX_PACK_BYTES / 1024 / 1024);
+            bail!(
+                "gói OCR quá lớn (giải nén vượt quá {} MB)",
+                MAX_PACK_BYTES / 1024 / 1024
+            );
         }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
@@ -1134,12 +1195,14 @@ pub fn extract_pack(zip_path: &Path, dest: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use zip::write::SimpleFileOptions;
 
     fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
         let file = fs::File::create(path).unwrap();
         let mut writer = zip::ZipWriter::new(file);
-        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         for (name, bytes) in entries {
             writer.start_file(*name, options).unwrap();
             writer.write_all(bytes).unwrap();
@@ -1282,7 +1345,10 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
 
-        let wrong_size = PinnedFile { byte_size: 4, ..good };
+        let wrong_size = PinnedFile {
+            byte_size: 4,
+            ..good
+        };
         let error = verify_pinned(&path, &wrong_size).unwrap_err();
         assert!(format!("{error:#}").contains("sai kích thước"));
 
@@ -1307,8 +1373,8 @@ mod tests {
             byte_size: 3,
             sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
         };
-        let error = download_pinned(&insecure, &dest, "stage", "msg", 0, 10, &mut |_| {})
-            .unwrap_err();
+        let error =
+            download_pinned(&insecure, &dest, "stage", "msg", 0, 10, &mut |_| {}).unwrap_err();
         assert!(format!("{error:#}").contains("HTTPS"));
         assert!(!dest.exists());
 
@@ -1352,7 +1418,12 @@ mod tests {
         let staging_left: Vec<_> = fs::read_dir(&root)
             .unwrap()
             .filter_map(|entry| entry.ok())
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("tesseract.new-"))
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("tesseract.new-")
+            })
             .collect();
         assert!(staging_left.is_empty());
 

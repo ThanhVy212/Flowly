@@ -538,6 +538,88 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   debug ignored) + integration 10 ảnh thật; build lại `xu-cli`, `xu-windows`,
   installer NSIS. Cập nhật nhãn in `docs/data-samples/ocr-labels.template.csv`.
 
+## D31. OCR hóa đơn: gói Tesseract tiếng Việt không làm giảm chất lượng ảnh khó
+
+- **Yêu cầu người dùng**: sau khi cài gói OCR tiếng Việt (Tesseract), hóa đơn
+  thật bị đọc kém/không đọc được trong khi lúc chưa cài thì Windows OCR vẫn
+  đọc được (bỏ dấu). Phải giữ ưu tiên đọc đúng có dấu khi gói đã cài nhưng
+  **không được hồi quy chất lượng** so với Windows OCR trên bất kỳ ảnh thật nào.
+- **Nguyên nhân**: trước đây `read_receipt` chỉ dùng Tesseract khi gói có
+  `vie`, với 1 pass PSM 6 duy nhất nên ảnh chụp nghiêng/mờ/nền rối mất dòng
+  tổng, mất item hoặc đọc số sai; Windows OCR lại gộp nhiều pass tiền xử lý.
+- **Thay đổi**:
+  - Tách `crates/xu-ocr/src/preprocess.rs` dùng chung cho cả hai engine
+    (`prepare_image`, `prepare_enhanced`, `prepare_min`, khử đường kẻ bảng,
+    tăng tương phản/làm nét).
+  - `tesseract::recognize_passes`: Tesseract chạy **6 pass** tiền xử lý
+    (`p1200-psm4`, `p1200-psm6`, `p2000-psm4`, `enhanced-psm4`,
+    `enhanced-clean-psm4`, `min-psm4`), gộp bằng `fuse_receipt_texts`.
+    Giữ `tessdata_fast` (không tăng gói tải +27,8 MB của `tessdata_best`;
+    `best` không giải quyết các bill khó).
+  - `read_receipt` khi gói đang bật chạy **cả Tesseract và Windows OCR**,
+    `prefer_receipt`/`receipt_quality` chọn kết quả tốt hơn: Tesseract thắng
+    khi hoà/hơn điểm để giữ dấu tiếng Việt; Windows thắng kèm cảnh báo
+    "Gói OCR tiếng Việt (Tesseract) đọc ảnh này chưa tốt bằng Windows OCR…"
+    khi Tesseract kém hơn (ví dụ `MOTA CAFE` 4 item rác tổng 125.000 so với
+    in 95.000, `.cafe PHƯƠNG` mất tổng, `272797314…` chỉ 2 item).
+    Khi chưa cài gói, hành vi Windows OCR giữ nguyên.
+  - `receipt_quality` cộng/trừ mạnh theo `items_total_is_consistent`:
+    tổng các dòng hàng phải khớp tổng tiền (hoặc tổng + giảm giá, tổng + VAT,
+    tổng + giảm − VAT, tổng − làm tròn, sai số ±2).
+  - `detect_fused_currency`: chọn tiền tệ theo **đa số pass** thay vì gộp
+    toàn bộ văn bản — một pass Tesseract đọc `870,000` thành `$70,000` trên
+    `images (4).jpg` không còn biến cả hóa đơn VND thành USD (647.900.000).
+  - `find_items`/`is_item_end`: thêm `TIEN CA THE` vào danh sách kết thúc
+    bảng hàng (`Tiền cà thẻ` là dòng thanh toán, không phải hàng).
+  - `fuse_receipt_texts`: chọn pass có dòng hàng khớp tổng/subtotal; nếu một
+    dòng tổng ở cuối bị OCR thành hàng (Bách Hóa Xanh đọc `Tổng tiền hàng`
+    thành `Eng ttn; — 181854`) thì cắt dòng cuối **chỉ khi** phần còn lại
+    khớp tổng và dòng bị cắt chiếm hơn nửa tổng (không cắt nhầm hàng thật
+    như một ly 30.000 trên `MOTA CAFE`).
+  - `find_seller`: bỏ dòng `Khách hàng:`, `Thu ngân`, `Nhân viên`, `In lúc`,
+    `Giờ vào/ra`, tiêu đề `Bán hàng`, dòng bảng có `|`, và dừng quét tên
+    người bán khi gặp header bảng hàng; fallback cuối không nhận dòng
+    <5 chữ cái hoặc chỉ có từ 1 ký tự (tránh `eee`, `r h Nẵng`).
+  - Xoá toàn bộ instrumentation/debug tạm (`XU_OCR_DEBUG`, `XU_OCR_PASS`,
+    2 test ignored, import thừa).
+- **Kết quả 10 ảnh thật (đã cài gói)** — `xu ocr <ảnh> --json`:
+  - `272797314…n.jpg`: chọn Windows OCR (cảnh báo) — `en-US`, 5 item, tổng
+    167.000, VAT 167.000, người bán/ngày/SĐ đúng như khi chưa cài gói.
+  - `5C42b1371ee6d0b889f7.jpg` (`.cafe PHƯƠNG`): chọn Windows OCR (cảnh báo)
+    — 3 item, tổng 1.286.000 suy luận có cảnh báo, ngày/SĐ đúng; Tesseract
+    thiếu tổng và item.
+  - `664282a…png`: chọn Tesseract — người bán `KOREA MINI MART ĐỨC ANH`,
+    ngày 2019-03-08, SĐ 19000003, tổng 40.000, giảm 10.000 (Windows thiếu
+    ngày/SĐ/giảm).
+  - `_119484119_bhx.jpg.webp`: chọn Tesseract — người bán/ngày/SĐ đúng, tổng
+    187.954, **8/8 dòng hàng sạch** khớp tổng (Windows 0 item, thiếu ngày/SĐ).
+  - `a3e5381a…png`: chọn Tesseract — người bán `NANA SHOP HÀNG XÁCH TAY`,
+    ngày 2018-09-05, SĐ 18000007, tổng 700.000, 1 item (Windows thiếu SĐ,
+    tên item kém).
+  - `images (1).jpg` (`MOTA CAFE`): chọn Windows OCR (cảnh báo) — 3 item sạch
+    (35k+30k+30k), tổng 85.000, giảm 10.000, ngày/SĐ/người bán đúng.
+  - `images (2).jpg`: chọn Tesseract — tổng 1.710.000, SĐ, 6 item (Windows
+    không có tổng/item); không đọc được ngày, tên người bán để trống + cảnh
+    báo thay vì đoán dòng khách hàng/tên hàng.
+  - `images (3).jpg`: chọn Tesseract — ngày 2019-08-14, 6 item (Windows
+    không có item); thiếu tổng + cảnh báo, tên người bán để trống.
+  - `images (4).jpg`: chọn Tesseract — ngày 2022-11-07, SĐ 22000007, tổng
+    **6.479.000 VND**, 3 item (Windows sai SĐ 0767808777, 2 item rác, thiếu
+    ngày; trước khi sửa tiền tệ đa số bị đọc thành 647.900.000).
+  - `images.jpg`: chọn Tesseract — SĐ, tổng 307.802, giảm 5.359, VAT 150, 8
+    item (Windows không có tổng/SĐ); thiếu ngày + cảnh báo.
+  - Thời gian: ~4,6–7,6 giây/ảnh khi có gói (chạy cả 11 lượt); Windows-only
+    ~1–2 giây/ảnh.
+- **Kiểm chứng**: `xu-ocr` 49 unit test pass + integration 10 ảnh thật pass
+  (có gói và không có gói); thêm test hồi quy cho `prefer_receipt`/
+  `receipt_quality` (MOTA), hòa điểm giữ Tesseract, đa số tiền tệ, cắt dòng
+  tổng cuối, không cắt hàng thật, bỏ dòng khách hàng/header bảng, `Tiền cà
+  thẻ`. Build lại `xu-cli`, app Tauri/NSIS; cập nhật `docs/ocr-pack.md` và
+  `README.md`. Artifact: `xu.exe` 19 247 609 B SHA-256
+  `DC1F5A0B66AE6A559172E8AA533DA597D67E6D7ECA4568A0C483A5F14CE4B171`;
+  `Flowly_0.1.0_x64-setup.exe` 5 834 321 B SHA-256
+  `7BC36286D2491AF495BED45C9F258B7DC376BA1C9C97C44B0A184C7D07115B6A`.
+
 ## Quyết định còn mở
 
 

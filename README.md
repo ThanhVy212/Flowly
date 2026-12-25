@@ -194,13 +194,20 @@ Language options cũng không hiện mục OCR), nên mặc định engine dùng
 - CLI: `xu ocr --languages`, `xu ocr --install`, `xu ocr --remove-pack` (nâng
   cao: `xu ocr --install-pack <zip>`).
 - Nguồn, hash, giấy phép và chi tiết an toàn: [`docs/ocr-pack.md`](docs/ocr-pack.md).
-  Khi Tesseract lỗi hoặc thiếu `vie`, app tự quay về Windows OCR kèm cảnh báo.
+  Khi gói đang bật, mỗi ảnh được đọc bằng **cả** Tesseract (6 lượt tiền xử lý)
+  và Windows OCR (5 lượt); app chọn kết quả có điểm chất lượng cao hơn (đối
+  chiếu tổng dòng hàng với tổng tiền), nên ảnh khó không bị kém đi khi cài gói:
+  ảnh Tesseract yếu tự quay về Windows OCR kèm cảnh báo, ảnh Tesseract tốt giữ
+  dấu tiếng Việt. Khi Tesseract lỗi hoặc thiếu `vie`, app tự quay về Windows
+  OCR kèm cảnh báo. Đọc ảnh có gói mất khoảng 5–7 giây/ảnh (Windows-only 1–2
+  giây).
 
-Đo trên 10 ảnh thật: Windows `en-US` — ngày 5/10, tổng tiền 5/10, người bán
-10/10, VAT 1/10; Tesseract `vie` — ngày 5/10, tổng tiền 8/10 (2 ảnh còn lại lệch
-1 chữ số), tên người bán giữ dấu tốt hơn. Đã bấm thử hộp thoại chọn ảnh native
-trên máy: chọn ảnh GÒ COFFEE → điền −334.000 ₫, 01/02/2022 + văn bản thô (hộp
-thoại **lưu** file vẫn chưa bấm thử).
+Đo trên 10 ảnh thật (khi đã cài gói, chọn giữa Tesseract và Windows OCR):
+ngày 8/10, tổng tiền 9/10, người bán 8/10, VAT 2/10, dòng hàng 9/10 ảnh có ít
+nhất 1 dòng; so với chỉ Windows OCR: ngày 5/10, tổng tiền 7/10, dòng hàng
+6/10, người bán 10/10 (trong đó có dòng rác như `Thu ngân:`/tên khách). Đã bấm thử hộp
+thoại chọn ảnh native trên máy: chọn ảnh GÒ COFFEE → điền −334.000 ₫,
+01/02/2022 + văn bản thô (hộp thoại **lưu** file vẫn chưa bấm thử).
 
 **Dán tin nhắn/thông báo**: ngân hàng không gửi email, nên màn Nhập tay có mục
 **Dán tin nhắn / thông báo ngân hàng** → dán nguyên văn SMS hoặc thông báo app →
@@ -217,8 +224,9 @@ lưu**. Kế hoạch hoàn thiện phần thủ công:
 Lưu ý khi build bằng GNU: `src-tauri/Cargo.toml` dùng `crate-type = ["rlib"]`
 (không `cdylib`) vì MinGW chặn DLL quá 65.535 export
 (`export ordinal too large`); bản desktop không cần `cdylib`. Gói cài NSIS
-(`npm run tauri build`) cần tải NSIS lần đầu (cần internet) — **chưa chạy trên
-máy này**. Icon đang là placeholder.
+(`npm run tauri build`) cần tải NSIS lần đầu (cần internet); đã build thử
+`target\release\bundle\nsis\Flowly_0.1.0_x64-setup.exe` trên máy này. Icon
+đang là placeholder.
 
 Mở `npm run dev` rồi xem bằng trình duyệt sẽ vào **chế độ xem trước**: dữ liệu
 mẫu, các nút ghi bị vô hiệu (không có backend Tauri).

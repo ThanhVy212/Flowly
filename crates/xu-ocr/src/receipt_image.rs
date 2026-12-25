@@ -82,9 +82,8 @@ fn encode_lossy_webp(image: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
     for pixel in rgba.pixels() {
         let [r, g, b, a] = pixel.0;
         let alpha = a as u32;
-        let blend = |channel: u8| -> u8 {
-            ((channel as u32 * alpha + 255 * (255 - alpha)) / 255) as u8
-        };
+        let blend =
+            |channel: u8| -> u8 { ((channel as u32 * alpha + 255 * (255 - alpha)) / 255) as u8 };
         rgb.extend_from_slice(&[blend(r), blend(g), blend(b)]);
     }
     let mut out = Vec::new();
@@ -124,7 +123,11 @@ mod tests {
         // A photo-like noisy image that would stay above the cap as PNG.
         noise_png(&source, 2400, 1200);
         let compressed = compress_receipt_image(&source).unwrap();
-        assert!(compressed.bytes.len() <= MAX_BYTES, "{}", compressed.bytes.len());
+        assert!(
+            compressed.bytes.len() <= MAX_BYTES,
+            "{}",
+            compressed.bytes.len()
+        );
         assert_eq!(&compressed.bytes[..4], b"RIFF");
         assert_eq!(&compressed.bytes[8..12], b"WEBP");
         assert_eq!(compressed.width, 1600);

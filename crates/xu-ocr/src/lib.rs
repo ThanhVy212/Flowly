@@ -25,6 +25,7 @@ use unicode_normalization::UnicodeNormalization;
 pub mod receipt_image;
 pub mod tesseract;
 
+mod preprocess;
 #[cfg(windows)]
 mod win;
 
@@ -82,34 +83,205 @@ pub struct ReceiptFields {
 
 /// OCR an image and parse receipt fields.
 ///
-/// A Vietnamese-capable Tesseract pack wins over the built-in engine; when
-/// Tesseract fails, Windows OCR is used as a fallback with a warning.
+/// When the optional Vietnamese Tesseract pack is installed, both Tesseract
+/// (multi-pass, Vietnamese diacritics) and Windows OCR are tried; the parse
+/// with the strongest receipt fields wins. This prevents a weak Tesseract
+/// pass on a hard photo from losing fields that the built-in Windows engine
+/// reads reliably. Without the pack, only Windows OCR is used.
 pub fn read_receipt(path: &Path) -> Result<ReceiptFields> {
     if let Some(engine) = tesseract::active() {
-        match tesseract::recognize(&engine, path) {
-            Ok((text, language)) => {
-                let mut fields = parse_receipt_text(&text);
-                fields.raw_text = text;
-                fields.engine_language = Some(language);
-                return Ok(fields);
+        let tesseract = tesseract::recognize_passes(&engine, path).and_then(|texts| {
+            let mut fields = fuse_receipt_texts(&texts);
+            fields.engine_language = Some(engine.language_label());
+            Ok(fields)
+        });
+        let windows = read_receipt_windows(path);
+        return match (tesseract, windows) {
+            (Ok(tesseract), Ok(windows)) => Ok(prefer_receipt(tesseract, windows)),
+            (Ok(tesseract), Err(_)) => Ok(tesseract),
+            (Err(error), Ok(mut windows)) => {
+                windows.warnings.insert(
+                    0,
+                    format!(
+                        "Tesseract không chạy được ({}); đã dùng Windows OCR.",
+                        format!("{error:#}")
+                    ),
+                );
+                Ok(windows)
             }
-            Err(error) => {
-                let mut fields = read_receipt_windows(path)?;
-                fields.warnings.push(format!(
-                    "Tesseract không chạy được ({}); đã dùng Windows OCR.",
-                    format!("{error:#}")
-                ));
-                return Ok(fields);
-            }
+            (Err(tesseract_error), Err(windows_error)) => Err(anyhow::anyhow!(
+                "Tesseract: {tesseract_error:#}; Windows OCR: {windows_error:#}"
+            )),
+        };
+    }
+    let mut fields = read_receipt_windows(path)?;
+    add_missing_windows_pack_warning(&mut fields);
+    Ok(fields)
+}
+
+/// Pick the richer parsed receipt. Tesseract wins ties so a readable
+/// Vietnamese receipt keeps its diacritics; Windows OCR wins only when it
+/// recovers materially more fields/items (e.g. a low-resolution thermal bill
+/// where Tesseract loses the total row).
+fn prefer_receipt(tesseract: ReceiptFields, windows: ReceiptFields) -> ReceiptFields {
+    if receipt_quality(&tesseract) >= receipt_quality(&windows) {
+        return tesseract;
+    }
+    let mut windows = windows;
+    let windows_vietnamese = windows
+        .engine_language
+        .as_deref()
+        .is_some_and(|lang| lang.to_ascii_lowercase().starts_with("vi"));
+    windows.warnings.insert(
+        0,
+        if windows_vietnamese {
+            "Gói OCR tiếng Việt (Tesseract) đọc ảnh này chưa tốt bằng Windows OCR; đã dùng Windows OCR."
+                .into()
+        } else {
+            "Gói OCR tiếng Việt (Tesseract) đọc ảnh này chưa tốt bằng Windows OCR; đã dùng Windows OCR (có thể thiếu dấu tiếng Việt)."
+                .into()
+        },
+    );
+    windows
+}
+
+fn receipt_quality(fields: &ReceiptFields) -> i32 {
+    let mut score = 0;
+    if let Some(seller) = &fields.seller {
+        score += 12 + seller_quality(seller).clamp(-60, 80);
+    }
+    if fields.date.is_some() {
+        score += 25;
+    }
+    if fields.invoice_number.is_some() {
+        score += 15;
+    }
+    if fields.total_minor.is_some() {
+        score += 45;
+    }
+    if fields.vat_minor.is_some() {
+        score += 5;
+    }
+    if fields.discount_minor.is_some() {
+        score += 5;
+    }
+    if fields.rounding_minor.is_some() {
+        score += 2;
+    }
+    score += items_quality(&fields.items).clamp(-120, 320);
+    if fields.items.is_empty() {
+        score -= 8;
+    }
+    if let Some(consistent) = items_total_is_consistent(fields) {
+        // A pass that invents an extra row (e.g. Tesseract reading one item
+        // twice on `MOTA CAFE`: 125.000 vs printed 95.000) must not beat a
+        // clean pass whose rows add up to the printed subtotal/total.
+        score += if consistent { 60 } else { -60 };
+    }
+    score
+}
+
+/// Whether the parsed item line totals add up to the printed total, allowing
+/// for a receipt-level discount deducted from the subtotal and/or VAT printed
+/// separately from the item prices. Returns `None` when either side is absent
+/// (nothing to check).
+fn items_total_is_consistent(fields: &ReceiptFields) -> Option<bool> {
+    let total = fields.total_minor?;
+    let discount = fields.discount_minor.unwrap_or(0);
+    let vat = fields.vat_minor.unwrap_or(0);
+    let rounding = fields.rounding_minor.unwrap_or(0).abs();
+    let targets = [
+        total,
+        total.saturating_add(discount),
+        total.saturating_sub(vat),
+        total.saturating_add(discount).saturating_sub(vat),
+        total.saturating_sub(rounding),
+    ];
+    items_sum_matches(&fields.items, &targets)
+}
+
+fn prepare_pass_items(
+    items: &mut Vec<ReceiptItem>,
+    pass: &ReceiptFields,
+    explicit_subtotal: Option<i64>,
+    known_totals: &[i64],
+) -> Option<bool> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut targets = known_totals.to_vec();
+    if let Some(subtotal) = explicit_subtotal {
+        targets.push(subtotal);
+    }
+    if let Some(total) = pass.total_minor {
+        let discount = pass.discount_minor.unwrap_or(0);
+        let vat = pass.vat_minor.unwrap_or(0);
+        let rounding = pass.rounding_minor.unwrap_or(0).abs();
+        targets.extend([
+            total,
+            total.saturating_add(discount),
+            total.saturating_sub(vat),
+            total.saturating_add(discount).saturating_sub(vat),
+            total.saturating_sub(rounding),
+        ]);
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    let sum = items
+        .iter()
+        .map(|item| item.amount_minor)
+        .sum::<Option<i64>>()?;
+    if targets.iter().any(|target| (sum - target).abs() <= 2) {
+        return Some(true);
+    }
+    for remove in 1..=2.min(items.len().saturating_sub(1)) {
+        let remaining = &items[..items.len() - remove];
+        let Some(remaining_sum) = remaining
+            .iter()
+            .map(|item| item.amount_minor)
+            .sum::<Option<i64>>()
+        else {
+            continue;
+        };
+        let Some(matched_target) = targets
+            .iter()
+            .copied()
+            .find(|target| (remaining_sum - target).abs() <= 2)
+        else {
+            continue;
+        };
+        // Only treat the trailing rows as a misread summary line when they
+        // make up most of the receipt: a real product row dropped by mistake
+        // (e.g. one 30.000 drink out of a 95.000 subtotal on `MOTA CAFE`) must
+        // stay as a mismatch instead of silently trimming the bill to fit.
+        let removed_sum = sum.saturating_sub(remaining_sum);
+        if removed_sum.saturating_mul(2) > matched_target.abs() {
+            items.truncate(items.len() - remove);
+            return Some(true);
         }
     }
-    read_receipt_windows(path)
+    Some(false)
+}
+
+fn items_sum_matches(items: &[ReceiptItem], targets: &[i64]) -> Option<bool> {
+    if items.is_empty() {
+        return None;
+    }
+    let sum = items
+        .iter()
+        .map(|item| item.amount_minor)
+        .sum::<Option<i64>>()?;
+    Some(targets.iter().any(|target| (sum - target).abs() <= 2))
 }
 
 #[cfg(windows)]
 fn read_receipt_windows(path: &Path) -> Result<ReceiptFields> {
     let (texts, language) = win::recognize_passes(path)?;
-    let mut fields = fuse_windows_passes(texts, language);
+    Ok(fuse_windows_passes(texts, language))
+}
+
+fn add_missing_windows_pack_warning(fields: &mut ReceiptFields) {
     if let Some(lang) = &fields.engine_language {
         if !lang.to_ascii_lowercase().starts_with("vi") {
             fields.warnings.push(format!(
@@ -117,7 +289,6 @@ fn read_receipt_windows(path: &Path) -> Result<ReceiptFields> {
             ));
         }
     }
-    Ok(fields)
 }
 
 /// Fuse Windows OCR passes into one receipt parse. When the engine is not
@@ -218,9 +389,7 @@ pub(crate) fn parse_receipt_text_in(text: &str, currency: &str) -> ReceiptFields
     let mut total_minor = find_total(&lines, currency);
     let mut inferred_total = false;
     if total_minor.is_none() {
-        if let Some(value) =
-            infer_total_from_evidence(&lines, currency, &items, discount_minor)
-        {
+        if let Some(value) = infer_total_from_evidence(&lines, currency, &items, discount_minor) {
             total_minor = Some(value);
             inferred_total = true;
         }
@@ -263,8 +432,7 @@ fn text_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-const INFERRED_TOTAL_WARNING: &str =
-    "Tổng tiền chưa đọc trực tiếp — đã đối chiếu số học từ dòng hàng và số tiền khách đưa/thuế, hãy kiểm tra lại.";
+const INFERRED_TOTAL_WARNING: &str = "Tổng tiền chưa đọc trực tiếp — đã đối chiếu số học từ dòng hàng và số tiền khách đưa/thuế, hãy kiểm tra lại.";
 
 fn seller_quality(seller: &str) -> i32 {
     let folded = fold(seller);
@@ -312,7 +480,12 @@ fn seller_quality(seller: &str) -> i32 {
     }
     let suspicious = seller
         .chars()
-        .filter(|ch| matches!(ch, '|' | '%' | '€' | '©' | '•' | '±' | '[' | ']' | '{' | '}'))
+        .filter(|ch| {
+            matches!(
+                ch,
+                '|' | '%' | '€' | '©' | '•' | '±' | '[' | ']' | '{' | '}'
+            )
+        })
         .count() as i32;
     let mixed_tokens = seller
         .split_whitespace()
@@ -415,7 +588,38 @@ fn contains_amount_token(text: &str, target: i64, currency: &str) -> bool {
 fn is_einvoice_text(joined: &str) -> bool {
     let folded = fold(joined);
     (folded.contains("HOA DON") || folded.contains("HOADON"))
-        && (folded.contains("GTGT") || folded.contains("GIGT") || folded.contains("GIA TRI GIA TANG"))
+        && (folded.contains("GTGT")
+            || folded.contains("GIGT")
+            || folded.contains("GIA TRI GIA TANG"))
+}
+
+/// Pick the currency by majority of the per-pass detections. A single OCR
+/// pass can turn an `8`/`S` into `$` next to a VND amount (`870,000` read as
+/// `$70,000`), so one noisy pass must not switch the whole receipt to USD.
+/// Ties fall back to the previous joined-text detection.
+fn detect_fused_currency(texts: &[&String], joined: &str) -> &'static str {
+    let mut vnd = 0usize;
+    let mut usd = 0usize;
+    let mut cny = 0usize;
+    for text in texts {
+        match detect_currency(text) {
+            "USD" => usd += 1,
+            "CNY" => cny += 1,
+            _ => vnd += 1,
+        }
+    }
+    let max = vnd.max(usd).max(cny);
+    let winners = usize::from(vnd == max) + usize::from(usd == max) + usize::from(cny == max);
+    if winners != 1 {
+        return detect_currency(joined);
+    }
+    if vnd == max {
+        "VND"
+    } else if usd == max {
+        "USD"
+    } else {
+        "CNY"
+    }
 }
 
 /// Fuse field candidates from every OCR preprocessing pass. A single pass on
@@ -423,7 +627,10 @@ fn is_einvoice_text(joined: &str) -> bool {
 /// (one pass has the total label, another the seller, another the item row),
 /// so each field is chosen by confidence and cross-checked arithmetic.
 pub(crate) fn fuse_receipt_texts(texts: &[String]) -> ReceiptFields {
-    let texts: Vec<&String> = texts.iter().filter(|text| !text.trim().is_empty()).collect();
+    let texts: Vec<&String> = texts
+        .iter()
+        .filter(|text| !text.trim().is_empty())
+        .collect();
     if texts.is_empty() {
         return parse_receipt_text("");
     }
@@ -435,7 +642,7 @@ pub(crate) fn fuse_receipt_texts(texts: &[String]) -> ReceiptFields {
         .map(|text| text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let currency = detect_currency(&joined).to_string();
+    let currency = detect_fused_currency(&texts, &joined).to_string();
     let passes: Vec<ReceiptFields> = texts
         .iter()
         .map(|text| parse_receipt_text_in(text, &currency))
@@ -501,7 +708,10 @@ pub(crate) fn fuse_receipt_texts(texts: &[String]) -> ReceiptFields {
             continue;
         };
         let base = invoice_quality(invoice);
-        match invoice_votes.iter_mut().find(|(known, _, _)| known == invoice) {
+        match invoice_votes
+            .iter_mut()
+            .find(|(known, _, _)| known == invoice)
+        {
             Some((_, score, count)) => {
                 *score += base;
                 *count += 1;
@@ -514,16 +724,34 @@ pub(crate) fn fuse_receipt_texts(texts: &[String]) -> ReceiptFields {
         .max_by_key(|(_, score, count)| *score + *count as i32 * 2)
         .map(|(value, _, _)| value.clone());
 
+    let known_totals: Vec<i64> = pass_lines
+        .iter()
+        .filter_map(|lines| total_candidate(lines, &currency).map(|(value, _)| value))
+        .collect();
     let mut items: Vec<ReceiptItem> = Vec::new();
     let mut best_items_quality: Option<i32> = None;
     for pass in &passes {
-        let quality = items_quality(&pass.items);
+        let mut candidate_items = pass.items.clone();
+        // Prefer rows that add up to the pass's own total, a total read by
+        // another pass, or the fused subtotal. A trailing summary line read as
+        // an item (`Eng ttn; — 181854` on Bách Hóa Xanh) is trimmed when the
+        // remaining rows then match; otherwise the extra row would win on item
+        // count alone.
+        let consistent =
+            prepare_pass_items(&mut candidate_items, pass, explicit_subtotal, &known_totals);
+        let quality = items_quality(&candidate_items);
+        let score = quality
+            + match consistent {
+                Some(true) => 120,
+                Some(false) => -120,
+                None => 0,
+            };
         // Later passes are the stronger pre-processed variants; on an equal
         // score prefer the later one (`cafe PHUONG HOANG LUA` over garbage from
         // the raw pass).
-        if best_items_quality.map_or(true, |best| quality >= best) {
-            best_items_quality = Some(quality);
-            items = pass.items.clone();
+        if best_items_quality.map_or(true, |best| score >= best) {
+            best_items_quality = Some(score);
+            items = candidate_items;
         }
     }
     let items_sum: Option<i64> =
@@ -608,7 +836,9 @@ pub(crate) fn fuse_receipt_texts(texts: &[String]) -> ReceiptFields {
                         rank += 50;
                     }
                     let ratio = vat as f64 / sum as f64;
-                    for (rate, tolerance) in [(0.05, 0.01), (0.08, 0.01), (0.10, 0.012), (0.20, 0.015)] {
+                    for (rate, tolerance) in
+                        [(0.05, 0.01), (0.08, 0.01), (0.10, 0.012), (0.20, 0.015)]
+                    {
                         if (ratio - rate).abs() <= tolerance {
                             rank += 20;
                         }
@@ -727,8 +957,8 @@ pub(crate) fn fuse_receipt_texts(texts: &[String]) -> ReceiptFields {
                     .quantity
                     .as_deref()
                     .map_or(true, |quantity| matches!(quantity, "1" | "1.00" | "1,00"));
-                let amount_matches = item.unit_price_minor.is_none()
-                    || item.unit_price_minor == item.amount_minor;
+                let amount_matches =
+                    item.unit_price_minor.is_none() || item.unit_price_minor == item.amount_minor;
                 if item.amount_minor != Some(sub) && single && amount_matches && sub > 0 {
                     item.unit_price_minor = Some(sub);
                     item.amount_minor = Some(sub);
@@ -929,7 +1159,9 @@ fn find_seller(lines: &[&str]) -> Option<String> {
         let rest_after_label = folded
             .split_once(label)
             .map(|(_, rest)| {
-                rest.trim_matches(|ch: char| ch == ':' || ch == '.' || ch == '-' || ch.is_whitespace())
+                rest.trim_matches(|ch: char| {
+                    ch == ':' || ch == '.' || ch == '-' || ch.is_whitespace()
+                })
             })
             .unwrap_or("");
         let candidate = colon_value.or_else(|| {
@@ -974,6 +1206,19 @@ fn find_seller(lines: &[&str]) -> Option<String> {
     }
     for line in lines.iter().take(8) {
         let folded = fold(line);
+        // The item table starts here; product rows below the header are not
+        // the seller (OCR on `images (2).jpg` puts a garment row there).
+        if line.contains('|')
+            || folded.contains("MAT HANG")
+            || folded.contains("MOT HANG")
+            || folded.contains("T.TIEN")
+            || folded.contains("T TIEN")
+        {
+            break;
+        }
+        if folded.contains("BAN HANG") && !SELLER_HINTS.iter().any(|hint| folded.contains(hint)) {
+            continue;
+        }
         if folded.contains("HOA DON")
             || folded.contains("PHIEU")
             || folded.contains("THANH TOAN")
@@ -996,6 +1241,14 @@ fn find_seller(lines: &[&str]) -> Option<String> {
             || folded.contains("DON GIA")
             || folded.contains("SO LUONG")
             || folded.contains("GIA BAN")
+            || folded.contains("KHACH HANG")
+            || folded.contains("THU NGAN")
+            || folded.contains("NHAN VIEN")
+            || folded.contains("IN LUC")
+            || folded.contains("IN /AC")
+            || folded.contains("GIO VAO")
+            || folded.contains("GIO RA")
+            || folded == "BAN HANG"
             || (folded.contains("VAT") && folded.contains("TIEN"))
             || (folded.contains("AIRLINES") && !folded.contains("CONG TY"))
             || folded.starts_with("DC ")
@@ -1013,12 +1266,39 @@ fn find_seller(lines: &[&str]) -> Option<String> {
             || folded.contains(" P.")
             || folded.contains(" Q.")
             || digit_count(line) >= 6
+            || line.contains('|')
+            || line.chars().any(|ch| {
+                matches!(
+                    ch,
+                    '<' | '>'
+                        | '‹'
+                        | '›'
+                        | '{'
+                        | '}'
+                        | '['
+                        | ']'
+                        | '~'
+                        | '^'
+                        | '@'
+                        | '#'
+                        | '='
+                        | '\\'
+                )
+            })
         {
             continue;
         }
         let letters = line.chars().filter(|ch| ch.is_alphabetic()).count();
         let trimmed = line.trim_matches(|ch: char| ch == '*' || ch == '-' || ch.is_whitespace());
-        if letters >= 3 && trimmed.chars().count() >= 3 && trimmed.chars().count() <= 80 {
+        let single_letter_tokens = trimmed
+            .split_whitespace()
+            .filter(|word| word.chars().filter(|ch| ch.is_alphabetic()).count() == 1)
+            .count();
+        if letters >= 5
+            && single_letter_tokens == 0
+            && trimmed.chars().count() >= 5
+            && trimmed.chars().count() <= 80
+        {
             return Some(collapse_spaces(trimmed));
         }
     }
@@ -1116,16 +1396,43 @@ fn plausibly_seller(line: &str) -> bool {
     {
         return false;
     }
+    if folded.contains("KHACH HANG")
+        || folded.contains("THU NGAN")
+        || folded.contains("NHAN VIEN")
+        || folded.contains("IN LUC")
+        || folded.contains("IN /AC")
+        || folded.contains("GIO VAO")
+        || folded.contains("GIO RA")
+    {
+        return false;
+    }
     if folded.contains("HOA DON")
-        && !["CONG TY", "CONGTY", "TNHH", "CO PHAN", "C0 PHAN", "CONG NGHE"]
-            .iter()
-            .any(|hint| folded.contains(hint))
+        && ![
+            "CONG TY",
+            "CONGTY",
+            "TNHH",
+            "CO PHAN",
+            "C0 PHAN",
+            "CONG NGHE",
+        ]
+        .iter()
+        .any(|hint| folded.contains(hint))
     {
         return false;
     }
     let letters = line.chars().filter(|ch| ch.is_alphabetic()).count();
-    let trimmed = line.trim_matches(|ch: char| ch == '*' || ch == '-' || ch == ':' || ch.is_whitespace());
-    letters >= 3 && trimmed.chars().count() >= 3 && trimmed.chars().count() <= 80 && !line.contains('|')
+    let trimmed =
+        line.trim_matches(|ch: char| ch == '*' || ch == '-' || ch == ':' || ch.is_whitespace());
+    letters >= 3
+        && trimmed.chars().count() >= 3
+        && trimmed.chars().count() <= 80
+        && !line.contains('|')
+        && !line.chars().any(|ch| {
+            matches!(
+                ch,
+                '<' | '>' | '‹' | '›' | '{' | '}' | '[' | ']' | '~' | '^' | '@' | '#' | '=' | '\\'
+            )
+        })
 }
 
 fn collapse_spaces(text: &str) -> String {
@@ -1142,7 +1449,8 @@ fn current_year() -> i32 {
 
 fn build_iso_date(day: u32, month: u32, year: i32) -> Option<String> {
     let max_year = current_year() + 1;
-    if !(1..=31).contains(&day) || !(1..=12).contains(&month) || !(1990..=max_year).contains(&year) {
+    if !(1..=31).contains(&day) || !(1..=12).contains(&month) || !(1990..=max_year).contains(&year)
+    {
         return None;
     }
     Some(format!("{year:04}-{month:02}-{day:02}"))
@@ -1371,7 +1679,10 @@ fn numbers_in(line: &str, currency: &str) -> Vec<i64> {
 }
 
 fn numbers_in_amount_line(line: &str, currency: &str) -> Vec<i64> {
-    numbers_in(&normalize_amount_spacing(&normalize_ocr_zeros(line)), currency)
+    numbers_in(
+        &normalize_amount_spacing(&normalize_ocr_zeros(line)),
+        currency,
+    )
 }
 
 /// Reject tokens that only look like amounts: phone/tax/invoice codes with a
@@ -1514,10 +1825,7 @@ fn line_has_phone_like_digits(line: &str) -> bool {
             .map(str::trim)
             .filter(|piece| !piece.is_empty())
             .collect();
-        pieces.len() > 1
-            && pieces
-                .iter()
-                .all(|piece| looks_like_phone_number(piece))
+        pieces.len() > 1 && pieces.iter().all(|piece| looks_like_phone_number(piece))
     })
 }
 
@@ -1610,16 +1918,16 @@ fn looks_like_amount_line(line: &str) -> bool {
             break;
         }
     }
-    let core = body
-        .trim_start_matches('(')
-        .trim_end_matches(')')
-        .trim();
+    let core = body.trim_start_matches('(').trim_end_matches(')').trim();
     if core.is_empty() || !core.chars().any(|ch| ch.is_ascii_digit()) {
         return false;
     }
     let allowed = core.chars().all(|ch| {
         ch.is_ascii_digit()
-            || matches!(ch, '.' | ',' | '-' | '+' | '(' | ')' | '$' | '¥' | '₫' | ' ' | '\t')
+            || matches!(
+                ch,
+                '.' | ',' | '-' | '+' | '(' | ')' | '$' | '¥' | '₫' | ' ' | '\t'
+            )
     });
     allowed && is_plausible_money_token(core, "VND")
 }
@@ -2036,7 +2344,9 @@ fn is_item_header(folded: &str) -> bool {
         || folded.contains("SL");
     (item_word && (price_col || unit_col))
         || (unit_col && price_col)
-        || (folded.contains("STT") && (price_col || folded.contains("GIA")) && (unit_col || folded.contains("TEN")))
+        || (folded.contains("STT")
+            && (price_col || folded.contains("GIA"))
+            && (unit_col || folded.contains("TEN")))
 }
 
 /// "Cộng tiền hàng" (subtotal) as OCR mangles it: `Cöre tién Iting`,
@@ -2064,12 +2374,11 @@ fn looks_like_subtotal_label(folded: &str) -> bool {
     // `TÆn hang: 95.000` by Windows OCR. Require the label to end (or be
     // followed by a number) so the column header `Tên hàng hóa, dịch vụ` is
     // not mistaken for a subtotal row.
-    BARE
-        .get_or_init(|| {
-            Regex::new(r"^(?:TIAN|TIEN|TEN|TÆN)(?:\s+HANG)?\s*[:.=-]?\s*(?:\d|$)")
-                .expect("static bare subtotal regex")
-        })
-        .is_match(folded)
+    BARE.get_or_init(|| {
+        Regex::new(r"^(?:TIAN|TIEN|TEN|TÆN)(?:\s+HANG)?\s*[:.=-]?\s*(?:\d|$)")
+            .expect("static bare subtotal regex")
+    })
+    .is_match(folded)
 }
 
 /// Look for the printed subtotal (`Cộng tiền hàng`) and its amount, which may
@@ -2128,11 +2437,7 @@ fn looks_like_discount_label(folded: &str) -> bool {
         || folded.starts_with("GIAM ")
 }
 
-fn is_item_end(
-    folded: &str,
-    line: &str,
-    currency: &str,
-) -> bool {
+fn is_item_end(folded: &str, line: &str, currency: &str) -> bool {
     if total_priority(folded).is_some()
         || looks_like_subtotal_label(folded)
         || looks_like_discount_label(folded)
@@ -2144,7 +2449,7 @@ fn is_item_end(
         // row; it is not a receipt-level VAT summary.
         return false;
     }
-    const HARD_END_HINTS: [&str; 25] = [
+    const HARD_END_HINTS: [&str; 26] = [
         "TONG",
         "TOTAL",
         "THANH TOAN",
@@ -2155,6 +2460,7 @@ fn is_item_end(
         "TIEN THOI",
         "THOI LAI",
         "TIEN MAT",
+        "TIEN CA THE",
         "LAM TRON",
         "TIET KIEM",
         "KHACH",
@@ -2179,13 +2485,7 @@ fn is_item_end(
     // 1.200.000". Only end the item table on such a word when the line carries
     // no money (a title/footer), never on a priced row.
     const DOC_END_HINTS: [&str; 7] = [
-        "HOA DON",
-        "PHIEU",
-        "INVOICE",
-        "BILL NO",
-        "POWERED",
-        "WWW.",
-        "HTTP",
+        "HOA DON", "PHIEU", "INVOICE", "BILL NO", "POWERED", "WWW.", "HTTP",
     ];
     if DOC_END_HINTS.iter().any(|hint| folded.contains(hint)) {
         let range = total_range(currency);
@@ -2284,9 +2584,7 @@ fn is_item_noise(folded: &str, line: &str) -> bool {
     // A 9+ digit code starting with 0 is a tax/phone code, not an item price.
     if line.split_whitespace().any(|token| {
         let token = token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
-        token.len() >= 9
-            && token.starts_with('0')
-            && token.chars().all(|ch| ch.is_ascii_digit())
+        token.len() >= 9 && token.starts_with('0') && token.chars().all(|ch| ch.is_ascii_digit())
     }) {
         return true;
     }
@@ -2385,13 +2683,15 @@ fn quantity_unit_before(text: &str) -> bool {
 
 fn is_quantity_unit(folded: &str) -> bool {
     const UNITS: &[&str] = &[
-        "KG", "G", "GR", "GAM", "GRAM", "ML", "L", "LIT", "CHAI", "GOI", "HOP", "CAI",
-        "CHIEC", "PHAN", "SUAT", "LY", "BO", "QUA", "CU", "TUI", "BAO", "THUNG", "VI",
-        "VIEN", "MIENG", "ONG", "XO", "BICH", "HU", "LOC", "CON", "CAY", "SET", "PCS",
-        "BOX", "PACK", "CAN", "KHAY", "HOM", "COMBO", "DIA", "TO", "BAT",
+        "KG", "G", "GR", "GAM", "GRAM", "ML", "L", "LIT", "CHAI", "GOI", "HOP", "CAI", "CHIEC",
+        "PHAN", "SUAT", "LY", "BO", "QUA", "CU", "TUI", "BAO", "THUNG", "VI", "VIEN", "MIENG",
+        "ONG", "XO", "BICH", "HU", "LOC", "CON", "CAY", "SET", "PCS", "BOX", "PACK", "CAN", "KHAY",
+        "HOM", "COMBO", "DIA", "TO", "BAT",
     ];
     let singular = folded.strip_suffix('S').unwrap_or(folded);
-    UNITS.iter().any(|unit| *unit == folded || *unit == singular)
+    UNITS
+        .iter()
+        .any(|unit| *unit == folded || *unit == singular)
 }
 
 fn is_currency_suffix(folded: &str) -> bool {
@@ -2447,7 +2747,9 @@ fn is_small_integer(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 3
         && raw.chars().all(|ch| ch.is_ascii_digit())
-        && raw.parse::<u32>().is_ok_and(|value| (1..=999).contains(&value))
+        && raw
+            .parse::<u32>()
+            .is_ok_and(|value| (1..=999).contains(&value))
 }
 
 /// Matches the per-line VAT label printed by Bách Hóa Xanh and similar POS:
@@ -2504,7 +2806,10 @@ fn strip_vat_rate(line: &str) -> (String, Option<String>) {
             format!("{value}%")
         });
         let whole = caps.get(0).expect("whole VAT match");
-        out.replace_range(whole.start()..whole.end(), &" ".repeat(whole.as_str().len()));
+        out.replace_range(
+            whole.start()..whole.end(),
+            &" ".repeat(whole.as_str().len()),
+        );
     }
     (out, rate)
 }
@@ -2540,9 +2845,8 @@ fn normalize_ocr_zeros(text: &str) -> String {
     static S_ZEROS: OnceLock<Regex> = OnceLock::new();
     static S_THOUSANDS: OnceLock<Regex> = OnceLock::new();
     static GLUED_DIGIT: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"(\d)\s*[.,]?\s*[oOcC]{3}\b").expect("static ocr zeros regex")
-    });
+    let re = RE
+        .get_or_init(|| Regex::new(r"(\d)\s*[.,]?\s*[oOcC]{3}\b").expect("static ocr zeros regex"));
     let zeros = re.replace_all(text, "$1.000");
     // `125.000` can arrive as `12sooo`, `3S.ooo` or `12S000`.
     let zeros = S_ZEROS
@@ -2585,10 +2889,7 @@ fn normalize_quantity(raw: &str) -> String {
 /// Normalize a product cell: column bars/underscores read as spaces and
 /// stray leading/trailing punctuation removed (`.cafe_ PHƯƠNG` → `cafe PHƯƠNG`).
 fn clean_item_name(text: &str) -> String {
-    let replaced = text.replace(
-        ['|', '¦', '_', '{', '}', '[', ']', '~', ':'],
-        " ",
-    );
+    let replaced = text.replace(['|', '¦', '_', '{', '}', '[', ']', '~', ':'], " ");
     collapse_spaces(replaced.trim().trim_matches(|ch: char| {
         matches!(
             ch,
@@ -2689,9 +2990,9 @@ fn parse_item_line(line: &str, currency: &str, in_items: bool) -> Option<Receipt
             _ => quantity <= 9.0,
         }
     };
-    let leading_number = tokens.first().filter(|token| {
-        !token.is_money && token.start <= 2 && is_small_integer(token.raw.trim())
-    });
+    let leading_number = tokens
+        .first()
+        .filter(|token| !token.is_money && token.start <= 2 && is_small_integer(token.raw.trim()));
     let mut stt_token: Option<&ItemToken> = None;
     let mut quantity_token: Option<&ItemToken> = None;
     if let Some(first) = leading_number {
@@ -2780,11 +3081,13 @@ fn looks_like_item_name(folded: &str, line: &str, currency: &str) -> bool {
     {
         return false;
     }
-    if line.contains(':') && folded.split(':').next().is_some_and(|head| {
-        ["SL", "GIA", "TONG", "NGAY", "SO", "MA", "DC", "DT"]
-            .iter()
-            .any(|label| head.trim() == *label)
-    }) {
+    if line.contains(':')
+        && folded.split(':').next().is_some_and(|head| {
+            ["SL", "GIA", "TONG", "NGAY", "SO", "MA", "DC", "DT"]
+                .iter()
+                .any(|label| head.trim() == *label)
+        })
+    {
         return false;
     }
     true
@@ -2863,8 +3166,7 @@ fn find_items(lines: &[&str], currency: &str) -> Vec<ReceiptItem> {
             if item.unit_price_minor.is_none() && item.amount_minor.is_some() {
                 if let Some(next) = lines.get(index + 1 + consumed) {
                     let next_folded = collapse_spaces(&fold(next));
-                    if !looks_like_contact_line(&next_folded, next)
-                        && looks_like_amount_line(next)
+                    if !looks_like_contact_line(&next_folded, next) && looks_like_amount_line(next)
                     {
                         let range = total_range(currency);
                         let next_amount = numbers_in_amount_line(next, currency)
@@ -2877,10 +3179,8 @@ fn find_items(lines: &[&str], currency: &str) -> Vec<ReceiptItem> {
                                 .and_then(parse_quantity)
                                 .unwrap_or(1.0);
                             let unit = item.amount_minor.unwrap_or(0);
-                            let consistent = ((unit as f64 * quantity).round() as i64
-                                - next_amount)
-                                .abs()
-                                <= 1;
+                            let consistent =
+                                ((unit as f64 * quantity).round() as i64 - next_amount).abs() <= 1;
                             if consistent {
                                 item.unit_price_minor = Some(unit);
                                 item.amount_minor = Some(next_amount);
@@ -3042,11 +3342,7 @@ fn is_change_label(folded: &str) -> bool {
         || folded.contains("TRA KHACH")
 }
 
-fn labeled_amounts(
-    lines: &[&str],
-    currency: &str,
-    is_label: impl Fn(&str) -> bool,
-) -> Vec<i64> {
+fn labeled_amounts(lines: &[&str], currency: &str, is_label: impl Fn(&str) -> bool) -> Vec<i64> {
     let range = total_range(currency);
     let mut values: Vec<i64> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -3059,9 +3355,7 @@ fn labeled_amounts(
             if let Some(next) = lines.get(index + 1) {
                 let next = strip_section_prefix(next);
                 let next_folded = collapse_spaces(&fold(next));
-                if !looks_like_contact_line(&next_folded, next)
-                    && looks_like_amount_line(next)
-                {
+                if !looks_like_contact_line(&next_folded, next) && looks_like_amount_line(next) {
                     value = numbers_in_amount_line(next, currency)
                         .into_iter()
                         .find(|value| range.contains(value));
@@ -3390,11 +3684,13 @@ Tien thira 334,000
             .filter_map(|item| item.amount_minor)
             .sum();
         assert_eq!(sum, 167_000);
-        assert!(fields
-            .items
-            .iter()
-            .all(|item| !item.raw.to_lowercase().contains("t6ng")
-                && !item.raw.to_lowercase().contains("vat")));
+        assert!(
+            fields
+                .items
+                .iter()
+                .all(|item| !item.raw.to_lowercase().contains("t6ng")
+                    && !item.raw.to_lowercase().contains("vat"))
+        );
 
         // Quantity printed on its own OCR line; rows still keep names/prices.
         let text = "\
@@ -3598,10 +3894,7 @@ Tong cong tien thanh toan: 1.320.000
         assert_eq!(fields.vat_minor, Some(120_000));
         assert_eq!(fields.items.len(), 1, "{:?}", fields.items);
         let item = &fields.items[0];
-        assert_eq!(
-            item.name,
-            "Cung cap hoa don dien tu HTInvoice 1000 so Goi"
-        );
+        assert_eq!(item.name, "Cung cap hoa don dien tu HTInvoice 1000 so Goi");
         assert_eq!(item.quantity.as_deref(), Some("1"));
         assert_eq!(item.unit_price_minor, Some(1_200_000));
         assert_eq!(item.amount_minor, Some(1_200_000));
@@ -3745,14 +4038,12 @@ Tong: 125.000
         // Windows OCR with en-US guesses accents randomly; the raw passes are
         // deaccented before parsing so the form holds plain ASCII Vietnamese.
         let passes = vec![
-            "CÔNG TY TNHH Du Lịch và Dịch Vụ Gia Nguyễn\n"
-                .to_string()
+            "CÔNG TY TNHH Du Lịch và Dịch Vụ Gia Nguyễn\n".to_string()
                 + "HÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày 06 tháng 12 năm 2021\n"
                 + "Tên hàng hóa dịch vụ Đơn vị tính Số lượng Đơn giá Thành tiền\n"
                 + "Kem đánh răng Hộp 2 25.000đ 50.000đ\n"
                 + "Tổng cộng tiền thanh toán: 50.000\n",
-            "CÔNG TY TNHH Du Lịch và Dịch Vụ Gia Nguyễn\n"
-                .to_string()
+            "CÔNG TY TNHH Du Lịch và Dịch Vụ Gia Nguyễn\n".to_string()
                 + "HÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày 06 tháng 12 năm 2021\n"
                 + "Kem đánh răng Hộp 2 25.000đ 50.000đ\n"
                 + "Tổng cộng tiền thanh toán: 50.000\n",
@@ -3779,29 +4070,14 @@ Tong: 125.000
         // A real vi-VN engine keeps its diacritics untouched.
         let fields = fuse_windows_passes(
             vec![
-                "CỬA HÀNG MINI MART\nNgày: 14/08/2019\nHóa đơn bán hàng\nTổng: 20.000\n".to_string(),
-                "CỬA HÀNG MINI MART\nNgày: 14/08/2019\nHóa đơn bán hàng\nTổng: 20.000\n".to_string(),
+                "CỬA HÀNG MINI MART\nNgày: 14/08/2019\nHóa đơn bán hàng\nTổng: 20.000\n"
+                    .to_string(),
+                "CỬA HÀNG MINI MART\nNgày: 14/08/2019\nHóa đơn bán hàng\nTổng: 20.000\n"
+                    .to_string(),
             ],
             Some("vi-VN".into()),
         );
         assert_eq!(fields.seller.as_deref(), Some("CỬA HÀNG MINI MART"));
-    }
-
-    #[test]
-    #[ignore]
-    fn debug_dump_windows_passes() {
-        for name in [
-            "5C42b1371ee6d0b889f7.jpg",
-            "images (1).jpg",
-        ] {
-            let path = std::path::Path::new("../../packs/vn/tests/real/ocr_bill").join(name);
-            if let Ok((texts, lang)) = win::recognize_passes(&path) {
-                eprintln!("===== {name} lang={lang:?} passes={} =====", texts.len());
-                for (i, t) in texts.iter().enumerate() {
-                    eprintln!("--- pass {i} ---\n{}", deaccent_vietnamese(t));
-                }
-            }
-        }
     }
 
     #[test]
@@ -3858,13 +4134,13 @@ Tổng: 790.000d
     #[test]
     fn ignores_phone_and_contact_lines_on_real_ocr_bills() {
         let phone = "ĐT: 0909.7979.01 - 0933.216.246";
-        assert!(looks_like_contact_line(&collapse_spaces(&fold(phone)), phone));
+        assert!(looks_like_contact_line(
+            &collapse_spaces(&fold(phone)),
+            phone
+        ));
         let ot = "OT: 0909.7979.01 - 0933.216.246 Bani";
         assert!(looks_like_contact_line(&collapse_spaces(&fold(ot)), ot));
-        assert!(looks_like_contact_line(
-            "SDT 0911586768",
-            "SDT 0911586768"
-        ));
+        assert!(looks_like_contact_line("SDT 0911586768", "SDT 0911586768"));
         let wifi = "Pass Wifi: 12341234";
         assert!(looks_like_contact_line(&collapse_spaces(&fold(wifi)), wifi));
         let intl = "+84 909 797 901";
@@ -3936,10 +4212,7 @@ Pass Wifi: 12341234"#;
         assert_eq!(fields.items[1].quantity.as_deref(), Some("1"));
         assert_eq!(fields.items[1].unit_price_minor, Some(60_000));
         assert!(
-            !fields.items[1]
-                .name
-                .chars()
-                .any(|ch| ch.is_ascii_digit()),
+            !fields.items[1].name.chars().any(|ch| ch.is_ascii_digit()),
             "{:?}",
             fields.items[1]
         );
@@ -4096,6 +4369,184 @@ Cam 0b Qu' khach. Hp,o gap"#;
                 .any(|warning| warning.contains("chưa đọc trực tiếp")),
             "total is printed directly: {:?}",
             fields.warnings
+        );
+    }
+
+    #[test]
+    fn prefers_consistent_windows_parse_over_tesseract_extra_item() {
+        // Real `enhanced-psm4` Tesseract pass of `images (1).jpg`: total and
+        // discount are right, but it reads 4 rows (35k + 3 x 30k = 125k)
+        // instead of the printed 95k subtotal (35k + 2 x 30k).
+        let tesseract_text = r#"MOTA CAFE
+272 HÀ HUY TẬP - TP. HA TĨNH
+0911586768
+HOA DON BAN HANG
+Ngay 17/11/18 Sổ: 111800005
+(Mat hàng | SL| Giá |T tiền |
+' Gold Kiwi
+Green Tea 1| 35.000 35.000
+ee 9 Scien pctorgbtnind chet meter
+| Tra sữa vị 1} 30.000 30.000
+| Trà sữa vị 1| 30.000
+i phúc bồn tứ H 30.000
+Tiên hàng: 95.000
+Giam 10%: 10.000
+Téng: | 85.000
+"#;
+        let mut tesseract = parse_receipt_text(tesseract_text);
+        tesseract.engine_language = Some("vi-VN (Tesseract)".into());
+        assert_eq!(tesseract.total_minor, Some(85_000), "{tesseract:?}");
+        assert_eq!(tesseract.discount_minor, Some(10_000));
+        assert_eq!(tesseract.items.len(), 4, "{:?}", tesseract.items);
+        assert_eq!(items_total_is_consistent(&tesseract), Some(false));
+
+        // Real deaccented Windows OCR parse: 3 clean rows summing to 95k.
+        let windows_text = r#"MOTA CAFE
+272 HA HUY TAp - TP. HA TiNH
+0911586768
+HOA DON BAN HANG
+Ngay 17/11/18 s6: 111800005
+BAN 02
+Thu ngan: Administrator
+In /ac: 17:17
+Gid vao: 17:17 Gid ra: 17:17
+Mot hang SL Gia T
+Got-a-kiwi
+Green Tea 1 35.000
+3S.ooo
+(Tra Kiwi)
+Fra vi 1 30.000 30.000
+hot de
+Tra vi 1 30.000 30.000
+phec ban tir
+Tian 95.000
+Giam 10%: 10.000
+Tdng: 85.000
+Cam 0b Qu' khach. Hp,o gap"#;
+        let mut windows = parse_receipt_text(windows_text);
+        windows.engine_language = Some("en-US".into());
+        assert_eq!(windows.total_minor, Some(85_000));
+        assert_eq!(windows.discount_minor, Some(10_000));
+        assert_eq!(windows.items.len(), 3, "{:?}", windows.items);
+        assert_eq!(items_total_is_consistent(&windows), Some(true));
+        assert!(
+            receipt_quality(&windows) > receipt_quality(&tesseract),
+            "windows={} tesseract={}",
+            receipt_quality(&windows),
+            receipt_quality(&tesseract)
+        );
+
+        let chosen = prefer_receipt(tesseract, windows);
+        assert_eq!(chosen.engine_language.as_deref(), Some("en-US"));
+        assert_eq!(chosen.total_minor, Some(85_000));
+        assert_eq!(chosen.discount_minor, Some(10_000));
+        assert_eq!(chosen.items.len(), 3, "{:?}", chosen.items);
+        assert_eq!(chosen.items[0].name, "Got-a-kiwi Green Tea (Tra Kiwi)");
+        assert!(
+            chosen
+                .warnings
+                .first()
+                .is_some_and(|warning| warning.contains("đã dùng Windows OCR")),
+            "{:?}",
+            chosen.warnings
+        );
+    }
+
+    #[test]
+    fn prefers_vietnamese_tesseract_parse_on_tie() {
+        let text = "CỬA HÀNG MINI MART\nNgày: 14/08/2019\nTổng: 20.000\n";
+        let mut tesseract = parse_receipt_text(text);
+        tesseract.engine_language = Some("vi-VN (Tesseract)".into());
+        let mut windows = parse_receipt_text(&deaccent_vietnamese(text));
+        windows.engine_language = Some("en-US".into());
+        assert!(receipt_quality(&tesseract) >= receipt_quality(&windows));
+
+        let chosen = prefer_receipt(tesseract, windows);
+        assert_eq!(chosen.engine_language.as_deref(), Some("vi-VN (Tesseract)"));
+        assert_eq!(chosen.seller.as_deref(), Some("CỬA HÀNG MINI MART"));
+        assert_eq!(chosen.date.as_deref(), Some("2019-08-14"));
+        assert_eq!(chosen.total_minor, Some(20_000));
+    }
+
+    #[test]
+    fn fused_currency_ignores_one_pass_misreading_a_digit_as_dollar() {
+        // Real `images (4).jpg` Tesseract passes: one enhanced pass turns
+        // `870,000` into `$70,000`; the other passes stay VND. Fusing must
+        // keep VND (6,479,000), not reinterpret it as 647,900,000 USD cents.
+        let clean = "Công ty TNHH Công Nghệ\nHÓA ĐƠN BÁN HÀNG\nNgày: 07/11/2022\nTổng: 6,479,000\nKhách đưa 6,479,000\n";
+        let noisy = "Công ty TNHH Công Nghệ\nHÓA ĐƠN BÁN HÀNG\nNgày: 07/11/2022\nLÁO ĐA MAN ' cal} 870,000 | $70,000\nTổng: 6,479,000\nKhách đưa 6,479,000\n";
+        let fields = fuse_receipt_texts(&[
+            clean.to_string(),
+            noisy.to_string(),
+            clean.to_string(),
+            noisy.to_string(),
+            clean.to_string(),
+        ]);
+        assert_eq!(fields.currency, "VND");
+        assert_eq!(fields.total_minor, Some(6_479_000), "{fields:?}");
+        assert!(!fields.raw_text.is_empty());
+    }
+
+    #[test]
+    fn fuse_trims_trailing_summary_row_when_remaining_items_match_total() {
+        // Real Bách Hóa Xanh passes: one pass reads 8 named rows plus a
+        // trailing summary line as a 9th item (`Eng ttn; — 181854`), while
+        // another pass reads the 8 rows cleanly. The trailing row must be
+        // dropped once the remaining rows add up to the total.
+        let with_extra = "BÁCH HÓA XANH\nPHIẾU THANH TOÁN\nMặt hàng SL Giá T.Tiền\nĐÙI TỎI GÀ NHẬP KHẨU\n0.87 80,000 69,600\nNGO GAI-RAU OM\n0.058 50,000 2,900\nTổng tiền hàng 72,500\nEng ttn; — 71,500\n";
+        let clean = "BÁCH HÓA XANH\nPHIẾU THANH TOÁN\nMặt hàng SL Giá T.Tiền\nĐÙI TỎI GÀ NHẬP KHẨU\n0.87 80,000 69,600\nNGO GAI-RAU OM\n0.058 50,000 2,900\nTổng tiền hàng 72,500\n";
+        let fields = fuse_receipt_texts(&[with_extra.to_string(), clean.to_string()]);
+        assert_eq!(fields.total_minor, Some(72_500), "{fields:?}");
+        assert_eq!(fields.items.len(), 2, "{:?}", fields.items);
+        assert_eq!(fields.items[0].name, "ĐÙI TỎI GÀ NHẬP KHẨU");
+        assert_eq!(fields.items[1].name, "NGO GAI-RAU OM");
+        assert!(!fields.items.iter().any(|item| item.name.contains("Eng")));
+        assert_eq!(items_total_is_consistent(&fields), Some(true));
+    }
+
+    #[test]
+    fn fuse_does_not_trim_a_real_product_row_to_fit_total() {
+        // `MOTA CAFE` Tesseract pass reads 4 rows (35k + 3 x 30k = 125k)
+        // against a 95k subtotal / 95k after discount. Dropping the last 30k
+        // would make the arithmetic match, but that row is a product, not a
+        // summary line (far below half the subtotal), so it must not be trimmed.
+        let over = "MOTA CAFE\nHÓA ĐƠN BÁN HÀNG\nNgày 17/11/18 Số: 111800005\nGreen Tea 1 35.000 35.000\nTrà sữa vị 1 30.000 30.000\nTrà sữa vị 1 30.000 30.000\nTrà sữa vị 1 30.000 30.000\nTiền hàng: 95.000\nGiảm 10%: 10.000\nTổng: 85.000\n";
+        let clean = "MOTA CAFE\nHÓA ĐƠN BÁN HÀNG\nNgày 17/11/18 Số: 111800005\nGreen Tea 1 35.000 35.000\nTrà sữa vị 1 30.000 30.000\nTrà sữa vị 1 30.000 30.000\nTiền hàng: 95.000\nGiảm 10%: 10.000\nTổng: 85.000\n";
+        let over_fields = parse_receipt_text_in(over, "VND");
+        assert_eq!(over_fields.items.len(), 4, "{:?}", over_fields.items);
+        assert_eq!(items_total_is_consistent(&over_fields), Some(false));
+
+        let fields = fuse_receipt_texts(&[over.to_string(), clean.to_string()]);
+        assert_eq!(fields.total_minor, Some(85_000), "{fields:?}");
+        assert_eq!(fields.discount_minor, Some(10_000));
+        assert_eq!(fields.items.len(), 3, "{:?}", fields.items);
+        assert_eq!(items_total_is_consistent(&fields), Some(true));
+    }
+
+    #[test]
+    fn seller_skips_customer_and_table_header_lines() {
+        // Real `images (2).jpg` Tesseract output: the customer name and the
+        // item table header (with `|`) must not be returned as the seller.
+        let text = "HOA DON BAN HANG\nKhách hàng: C Thúy\nMột hàng | si T. Tiên.\nNgày 14/08/19\nTổng: 1.710.000\n";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.seller, None, "{fields:?}");
+        assert_eq!(fields.total_minor, Some(1_710_000));
+    }
+
+    #[test]
+    fn card_payment_line_ends_item_table_and_is_not_an_item() {
+        // `Tiền cà thẻ` arrives when no total row is read yet; it is a payment
+        // summary, not a product row, and must end the item table.
+        let text = "BÁCH HÓA XANH\nPHIẾU THANH TOÁN\nMặt hàng SL Giá T.Tiền\nĐÙI TỎI GÀ NHẬP KHẨU\n0.87 80,000 69,600\nTiền cà thẻ: 69,600\nThanh toán: 0\n";
+        let fields = parse_receipt_text(text);
+        assert_eq!(fields.items.len(), 1, "{:?}", fields.items);
+        assert_eq!(fields.items[0].name, "ĐÙI TỎI GÀ NHẬP KHẨU");
+        assert_eq!(fields.items[0].amount_minor, Some(69_600));
+        assert!(
+            !fields
+                .items
+                .iter()
+                .any(|item| item.raw.contains("Tiền cà thẻ"))
         );
     }
 }

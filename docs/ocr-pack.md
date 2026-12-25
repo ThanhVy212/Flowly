@@ -15,9 +15,15 @@ và **không tự tải gì từ mạng cho tới khi người dùng bấm nút 
    `%ProgramFiles(x86)%\Tesseract-OCR`, `%LOCALAPPDATA%\Programs\Tesseract-OCR`.
 4. `tesseract.exe` trên `PATH`.
 
-Ứng dụng dùng Tesseract khi nó có `vie` (`--list-langs`); nếu thiếu hoặc lỗi
-khi chạy thì quay về Windows OCR và ghi cảnh báo trong kết quả đọc hóa đơn.
-Lệnh `xu ocr --languages` in đúng engine đang dùng.
+Khi Tesseract đang bật và có `vie` (`--list-langs`), mỗi ảnh được đọc bằng
+**cả hai engine**: Tesseract (6 lượt tiền xử lý/PSM khác nhau) và Windows OCR
+(5 lượt tiền xử lý). Kết quả từng engine được gộp trường theo độ tin cậy, rồi
+app chọn kết quả có điểm chất lượng cao hơn (số trường đọc được, chất lượng
+dòng hàng, đối chiếu tổng dòng hàng với tổng tiền). Nhờ vậy **cài gói không
+làm giảm chất lượng ảnh khó**: Tesseract thắng khi hoà/hơn điểm (giữ dấu tiếng
+Việt); ảnh mà Tesseract đọc kém hơn Windows OCR sẽ quay về Windows OCR kèm
+cảnh báo trong kết quả. Nếu Tesseract lỗi giữa chừng, app dùng Windows OCR và
+ghi cảnh báo. Lệnh `xu ocr --languages` in engine đang dùng.
 
 ## Cài bằng 1 nút trong Cài đặt
 
@@ -63,9 +69,9 @@ khoảng **74 MB** (chỉ `tesseract.exe`, DLL, `tessdata/configs`,
   `tesseract.exe --list-langs` phải có `vie`; ghi `flowly-pack.json`; sau đó
   mới đổi tên thay thế gói cũ. Lỗi giữa chừng không làm mất gói đang chạy và
   không để sót thư mục tạm.
-- Ảnh được chuyển tạm sang PNG (hỗ trợ cả WebP) rồi đưa cho
-  `tesseract ... -l vie+eng --psm 6 stdout`; không ghi log ảnh, không gửi ảnh
-  lên mạng.
+- Ảnh được chuyển tạm sang PNG (hỗ trợ cả WebP) rồi đưa cho Tesseract qua 6
+  lượt tiền xử lý (phóng to 1200/2000 px, tăng tương phản/làm nét, PSM 4 và
+  6) rồi gộp trường; không ghi log ảnh, không gửi ảnh lên mạng.
 
 ## CLI và cách nâng cao
 
@@ -97,5 +103,12 @@ xu ocr <ảnh-hóa-đơn> --text
 ```
 
 Khi Tesseract `vie` đang hoạt động, dòng `OCR:` trong kết quả là
-`vi-VN (Tesseract)` và cảnh báo "dấu tiếng Việt có thể sai" biến mất. Nếu
-Tesseract lỗi giữa chừng, Flowly tự quay về Windows OCR kèm cảnh báo.
+`vi-VN (Tesseract)` nếu Tesseract cho kết quả tốt nhất (thường giữ dấu tiếng
+Việt), hoặc `en-US` kèm cảnh báo "Gói OCR tiếng Việt (Tesseract) đọc ảnh này
+chưa tốt bằng Windows OCR..." nếu Windows OCR đọc tốt hơn. Nếu Tesseract lỗi
+giữa chừng, Flowly tự quay về Windows OCR kèm cảnh báo.
+
+Đo trên 10 ảnh hóa đơn thật (máy test, đã cài gói): mỗi ảnh mất khoảng 5–7
+giây (chạy cả 6 lượt Tesseract và 5 lượt Windows OCR) so với khoảng 1–2 giây
+khi chỉ dùng Windows OCR. Lần đọc đầu sau khi mở app có thể chậm hơn một chút
+do khởi động tiến trình `tesseract.exe`.
