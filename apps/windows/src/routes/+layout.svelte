@@ -308,7 +308,8 @@
           <div class="weekly-numbers">
             Tiền vào {formatMoney(app.reminder.inflowMinor, app.reminder.currency)} · Tiền ra
             {formatMoney(app.reminder.outflowMinor, app.reminder.currency)} · Ròng
-            {formatMoney(app.reminder.netMinor, app.reminder.currency)}
+            {formatMoney(app.reminder.netMinor, app.reminder.currency)} · {app.reminder
+              .transactionCount} giao dịch
           </div>
         </div>
         <div class="weekly-actions">

@@ -230,6 +230,27 @@ export interface SourceFlowPointDto {
   transactionCount: number;
 }
 
+export interface SourceFlowTransactionDto {
+  id: string;
+  occurredDate: string;
+  note: string | null;
+  categoryName: string | null;
+  accountName: string;
+  currency: string;
+  /** Signed original-currency amount (negative = money out). */
+  amountMinor: number;
+  /** Signed VND value used by report totals. */
+  baseAmountMinor: number;
+  fxRateNum: number | null;
+  fxRateDen: number | null;
+  vatMinor: number | null;
+  businessParty: string | null;
+  invoiceNumber: string | null;
+  scope: 'personal' | 'business' | null;
+  details: TransactionDetails | null;
+  hasReceiptImage: boolean;
+}
+
 export interface SourceFlowReportDto {
   kind: FlowPeriodKind;
   key: string;
@@ -243,6 +264,7 @@ export interface SourceFlowReportDto {
   transactionCount: number;
   accounts: SourceAccountFlowDto[];
   incomeSources: IncomeSourceDto[];
+  transactions: SourceFlowTransactionDto[];
   history: SourceFlowPointDto[];
 }
 

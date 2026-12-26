@@ -222,6 +222,34 @@ pub struct SourceFlowPoint {
     pub transaction_count: i64,
 }
 
+/// One confirmed, non-transfer transaction inside the period with its stored
+/// receipt/notification details, so the report lists each invoice instead of
+/// only totals. Oldest first (report reading order).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFlowTransaction {
+    pub id: Uuid,
+    pub occurred_date: String,
+    pub note: Option<String>,
+    pub category_name: Option<String>,
+    pub account_name: String,
+    pub currency: String,
+    /// Signed original-currency amount (negative = money out).
+    pub amount_minor: i64,
+    /// Signed VND value for every report total.
+    pub base_amount_minor: i64,
+    pub fx_rate_num: Option<i64>,
+    pub fx_rate_den: Option<i64>,
+    pub vat_minor: Option<i64>,
+    pub business_party: Option<String>,
+    pub invoice_number: Option<String>,
+    /// `personal` or `business` (classification scope).
+    pub scope: Option<String>,
+    /// OCR receipt lines/fields, notification fields or statement row, when stored.
+    pub details: Option<TransactionDetails>,
+    pub has_receipt_image: bool,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceFlowReport {
@@ -238,6 +266,8 @@ pub struct SourceFlowReport {
     pub transaction_count: i64,
     pub accounts: Vec<SourceAccountFlow>,
     pub income_sources: Vec<IncomeSource>,
+    /// Every confirmed non-transfer transaction in the period with its details.
+    pub transactions: Vec<SourceFlowTransaction>,
     /// Oldest first, ends with the selected period (when history > 0).
     pub history: Vec<SourceFlowPoint>,
 }
@@ -812,10 +842,102 @@ fn income_sources(
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
+/// Every confirmed, non-transfer transaction in `from..=to` with its stored
+/// receipt/notification details, oldest first. Matches the exact population
+/// counted by `cashflow` so the detail list reconciles with the report totals.
+fn period_transactions(
+    conn: &Connection,
+    ledger_id: Uuid,
+    from: &str,
+    to: &str,
+) -> Result<Vec<SourceFlowTransaction>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.occurred_date, t.note, c.name, a.name,
+                t.currency, t.amount_minor,
+                COALESCE(t.base_amount_minor, t.amount_minor),
+                t.fx_rate_num, t.fx_rate_den, t.vat_minor,
+                t.business_party, t.invoice_number, t.scope, t.details_json,
+                EXISTS(SELECT 1 FROM receipt_images r
+                       WHERE r.transaction_id = t.id AND r.deleted_at IS NULL)
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN categories c ON c.id = t.category_id
+         WHERE t.ledger_id = ?1 AND t.status = 'confirmed'
+           AND t.deleted_at IS NULL AND t.merged_into_id IS NULL
+           AND t.transfer_group_id IS NULL
+           AND t.occurred_date BETWEEN ?2 AND ?3
+         ORDER BY t.occurred_date ASC, t.occurred_at ASC, t.id ASC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![ledger_id.to_string(), from, to], |row| {
+        Ok((
+            parse_uuid(row.get::<_, String>(0)?)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, i64>(6)?,
+            row.get::<_, i64>(7)?,
+            row.get::<_, Option<i64>>(8)?,
+            row.get::<_, Option<i64>>(9)?,
+            row.get::<_, Option<i64>>(10)?,
+            row.get::<_, Option<String>>(11)?,
+            row.get::<_, Option<String>>(12)?,
+            row.get::<_, Option<String>>(13)?,
+            row.get::<_, Option<String>>(14)?,
+            row.get::<_, i64>(15)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (
+            id,
+            occurred_date,
+            note,
+            category_name,
+            account_name,
+            currency,
+            amount_minor,
+            base_amount_minor,
+            fx_rate_num,
+            fx_rate_den,
+            vat_minor,
+            business_party,
+            invoice_number,
+            scope,
+            details_json,
+            has_image,
+        ) = row?;
+        let details = details_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<TransactionDetails>(raw).ok());
+        out.push(SourceFlowTransaction {
+            id,
+            occurred_date,
+            note,
+            category_name,
+            account_name,
+            currency,
+            amount_minor,
+            base_amount_minor,
+            fx_rate_num,
+            fx_rate_den,
+            vat_minor,
+            business_party,
+            invoice_number,
+            scope,
+            details,
+            has_receipt_image: has_image != 0,
+        });
+    }
+    Ok(out)
+}
+
 /// Money sources for one week/month: per-account opening/in/out/closing and
-/// income grouped by category, plus a compact history of previous periods.
-/// Pending/deleted/merged rows never count; internal transfers affect account
-/// balances but are excluded from income/expense totals and income sources.
+/// income grouped by category, plus the detailed invoice list of the period
+/// and a compact history of previous periods. Pending/deleted/merged rows
+/// never count; internal transfers affect account balances but are excluded
+/// from income/expense totals, income sources and the invoice list.
 pub fn source_flow_report(
     conn: &Connection,
     ledger_id: Uuid,
@@ -828,6 +950,7 @@ pub fn source_flow_report(
     let flow = cashflow(conn, ledger_id, &period.from, &period.to)?;
     let accounts = source_accounts(conn, ledger_id, &period.from, &period.to)?;
     let income_sources = income_sources(conn, ledger_id, &period.from, &period.to)?;
+    let transactions = period_transactions(conn, ledger_id, &period.from, &period.to)?;
     let mut history = Vec::new();
     for index in (0..history_periods.min(60)).rev() {
         let bucket = flow_period(kind, shift_anchor(kind, date, index));
@@ -856,6 +979,7 @@ pub fn source_flow_report(
         transaction_count: flow.transaction_count,
         accounts,
         income_sources,
+        transactions,
         history,
     })
 }
@@ -1130,7 +1254,7 @@ fn parse_opt_uuid(raw: Option<String>) -> rusqlite::Result<Option<Uuid>> {
 mod tests {
     use super::*;
     use xu_domain::account::AccountType;
-    use xu_domain::transaction::{Source, Status};
+    use xu_domain::transaction::{DetailField, DetailItem, Source, Status};
     use xu_storage::{NewAccount, NewTransaction};
 
     fn fixture() -> (xu_storage::Db, Uuid, Uuid) {
@@ -1260,6 +1384,25 @@ mod tests {
         assert_eq!(week.outflow_minor, 200_000, "transfer is not an expense");
         assert_eq!(week.net_minor, 9_800_000);
         assert_eq!(week.transaction_count, 4);
+        assert_eq!(week.transactions.len(), week.transaction_count as usize);
+        assert_eq!(
+            week.transactions
+                .iter()
+                .map(|row| (row.occurred_date.as_str(), row.amount_minor))
+                .collect::<Vec<_>>(),
+            vec![
+                ("2026-11-30", -55_000),
+                ("2026-12-02", -45_000),
+                ("2026-12-03", -100_000),
+                ("2026-12-05", 10_000_000),
+            ]
+        );
+        assert!(
+            week.transactions
+                .iter()
+                .all(|row| row.id != out.id && row.id != inn.id),
+            "internal transfer rows stay out of the invoice/detail list"
+        );
 
         let bank = week
             .accounts
@@ -1319,6 +1462,95 @@ mod tests {
             .unwrap();
         assert_eq!(bank_month.opening_minor, 945_000);
         assert_eq!(bank_month.closing_minor, 10_300_000);
+    }
+
+    #[test]
+    fn source_flow_report_includes_invoice_details_and_receipt_image_flag() {
+        let (db, ledger, account) = fixture();
+        let details = TransactionDetails {
+            kind: Some("receipt".into()),
+            items: vec![DetailItem {
+                name: "Cà phê sữa".into(),
+                quantity: Some("2".into()),
+                unit_price_minor: Some(25_000),
+                amount_minor: Some(50_000),
+                raw: Some("Ca phe sua 2 25.000 50.000".into()),
+                ..Default::default()
+            }],
+            fields: vec![DetailField {
+                label: "Cửa hàng".into(),
+                value: "MOTA CAFE".into(),
+            }],
+            raw_text: Some("MOTA CAFE\nCa phe sua 2 25.000 50.000".into()),
+            source: Some("OCR vi-VN".into()),
+        };
+        let txn = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account, -85_000)
+                    .occurred_date("2026-12-04")
+                    .occurred_at("2026-12-04T09:00:00.000000Z")
+                    .note("MOTA CAFE")
+                    .business_party("MOTA CAFE")
+                    .invoice_number("111800005")
+                    .details(details.clone())
+                    .status(Status::Confirmed)
+                    .source(Source::Ocr),
+            )
+            .unwrap();
+        db.create_receipt_image(ledger, txn.id, "image/webp", 10, 20, &[1, 2, 3])
+            .unwrap();
+
+        let week =
+            source_flow_report(db.conn(), ledger, FlowPeriodKind::Week, "2026-12-05", 0).unwrap();
+        // The fixture contributes 4 rows in this week; the receipt adds the 5th.
+        assert_eq!(week.transactions.len(), week.transaction_count as usize);
+        assert_eq!(week.transaction_count, 5);
+        let invoice = week
+            .transactions
+            .iter()
+            .find(|row| row.id == txn.id)
+            .expect("receipt row in detail list");
+        assert_eq!(invoice.occurred_date, "2026-12-04");
+        assert_eq!(invoice.note.as_deref(), Some("MOTA CAFE"));
+        assert_eq!(invoice.category_name, None);
+        assert_eq!(invoice.account_name, "MB");
+        assert_eq!(invoice.currency, "VND");
+        assert_eq!(invoice.amount_minor, -85_000);
+        assert_eq!(invoice.base_amount_minor, -85_000);
+        assert_eq!(invoice.vat_minor, None);
+        assert_eq!(invoice.scope, None);
+        assert_eq!(invoice.business_party.as_deref(), Some("MOTA CAFE"));
+        assert_eq!(invoice.invoice_number.as_deref(), Some("111800005"));
+        assert!(invoice.has_receipt_image);
+        let stored = invoice.details.as_ref().expect("receipt details kept");
+        assert_eq!(stored, &details);
+        assert_eq!(stored.items[0].name, "Cà phê sữa");
+        assert_eq!(stored.items[0].amount_minor, Some(50_000));
+        assert_eq!(stored.source.as_deref(), Some("OCR vi-VN"));
+        assert!(
+            week.transactions
+                .iter()
+                .filter(|row| row.id != txn.id)
+                .all(|row| !row.has_receipt_image && row.details.is_none())
+        );
+        let dates: Vec<&str> = week
+            .transactions
+            .iter()
+            .map(|row| row.occurred_date.as_str())
+            .collect();
+        assert!(dates.windows(2).all(|pair| pair[0] <= pair[1]), "{dates:?}");
+
+        let month =
+            source_flow_report(db.conn(), ledger, FlowPeriodKind::Month, "2026-12-15", 0).unwrap();
+        assert_eq!(month.transactions.len(), month.transaction_count as usize);
+        let month_invoice = month
+            .transactions
+            .iter()
+            .find(|row| row.id == txn.id)
+            .expect("receipt row in monthly detail list");
+        assert_eq!(month_invoice.details, Some(details));
+        assert!(month_invoice.has_receipt_image);
     }
 
     #[test]
@@ -1602,9 +1834,7 @@ mod tests {
 
         let csv = business_report_csv(&report);
         assert!(csv.starts_with('\u{feff}'));
-        assert!(csv.contains(
-            "Công ty TNHH ABC,HD-001,VND,2000000,,1818182,181818,2000000"
-        ));
+        assert!(csv.contains("Công ty TNHH ABC,HD-001,VND,2000000,,1818182,181818,2000000"));
         assert!(csv.contains("TỔNG CỘNG"));
 
         assert_eq!(
@@ -1736,20 +1966,12 @@ mod tests {
         assert_eq!(report.total_minor, 254_000 + 351_200);
         assert_eq!(report.vat_minor, 127_000);
         assert_eq!(report.reimbursable_minor, 254_000);
-        let usd_row = report
-            .rows
-            .iter()
-            .find(|r| r.currency == "USD")
-            .unwrap();
+        let usd_row = report.rows.iter().find(|r| r.currency == "USD").unwrap();
         assert_eq!(usd_row.amount_minor, -1_000);
         assert_eq!(usd_row.vat_minor, 500);
         assert_eq!(usd_row.vat_base_minor, 127_000);
         assert_eq!(usd_row.base_amount_minor, -254_000);
-        let cny_row = report
-            .rows
-            .iter()
-            .find(|r| r.currency == "CNY")
-            .unwrap();
+        let cny_row = report.rows.iter().find(|r| r.currency == "CNY").unwrap();
         assert_eq!(cny_row.amount_minor, -10_000);
         assert_eq!(cny_row.base_amount_minor, -351_200);
         assert_eq!(cny_row.vat_base_minor, 0);

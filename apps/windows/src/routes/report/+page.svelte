@@ -12,6 +12,7 @@
   import {
     accountTypeLabel,
     formatDual,
+    formatDualSigned,
     formatMoney,
     formatSigned,
     todayIso
@@ -23,6 +24,7 @@
     MonthlyScopePointDto,
     SourceFlowPointDto,
     SourceFlowReportDto,
+    SourceFlowTransactionDto,
     YearComparisonDto
   } from '$lib/types';
 
@@ -236,6 +238,31 @@
     loadFlow();
   }
 
+  function flowField(txn: SourceFlowTransactionDto, label: string): string | null {
+    const value = txn.details?.fields?.find((field) => field.label === label)?.value?.trim();
+    return value || null;
+  }
+
+  function flowTitle(txn: SourceFlowTransactionDto): string {
+    return (
+      flowField(txn, 'Cửa hàng') ??
+      txn.businessParty ??
+      txn.note ??
+      flowField(txn, 'Nội dung') ??
+      '(không ghi chú)'
+    );
+  }
+
+  function isReceiptInvoice(txn: SourceFlowTransactionDto): boolean {
+    return txn.details?.kind === 'receipt' || (txn.details?.items?.length ?? 0) > 0;
+  }
+
+  function scopeLabel(scope: 'personal' | 'business' | null): string {
+    if (scope === 'business') return 'Doanh nghiệp';
+    if (scope === 'personal') return 'Cá nhân';
+    return '';
+  }
+
   async function acknowledgeWeekReport() {
     await app.acknowledgeReminder();
     await app.refreshReminder();
@@ -278,15 +305,16 @@
 {/if}
 
 <section class="panel" id="nguon-tien">
-  <div class="row-flex" style="justify-content:space-between">
-    <div>
+  <div class="flow-head">
+    <div class="flow-head-text">
       <h2>Nguồn tiền theo tuần / tháng</h2>
       <div class="sub">
-        Tiền vào, tiền ra và số dư từng tài khoản trong kỳ. Chuyển khoản nội bộ đổi số dư
-        tài khoản nhưng không tính là thu nhập hay chi tiêu.
+        Tiền vào, tiền ra, số dư từng tài khoản và chi tiết từng hóa đơn / giao dịch
+        trong kỳ. Chuyển khoản nội bộ đổi số dư tài khoản nhưng không tính là thu nhập
+        hay chi tiêu.
       </div>
     </div>
-    <div class="report-toolbar" style="margin-bottom:0">
+    <div class="report-toolbar flow-toolbar">
       <div class="segmented">
         <button
           class:active={flowKind === 'week'}
@@ -373,6 +401,72 @@
         <div class="note">Đã duyệt, không gồm chuyển nội bộ</div>
       </div>
     </div>
+
+    <div class="flow-detail-head">
+      <h3>Chi tiết hóa đơn &amp; giao dịch trong kỳ</h3>
+      <span class="muted">{flow.transactions.length} giao dịch</span>
+    </div>
+    {#if flow.transactions.length === 0}
+      <div class="empty">Không có hóa đơn / giao dịch đã duyệt nào trong kỳ.</div>
+    {:else}
+      <div class="flow-txns">
+        <table>
+          <thead>
+            <tr>
+              <th>Ngày</th>
+              <th>Hóa đơn / nội dung</th>
+              <th>Phân loại</th>
+              <th>Tài khoản</th>
+              <th class="num">Số tiền</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each flow.transactions as txn (txn.id)}
+              <tr>
+                <td class="muted nowrap">{formatDayLabel(txn.occurredDate)}</td>
+                <td>
+                  <div class="flow-txn-title">
+                    <strong>{flowTitle(txn)}</strong>
+                    {#if isReceiptInvoice(txn)}
+                      <span class="badge confirmed">Hóa đơn</span>
+                    {/if}
+                    {#if txn.invoiceNumber}
+                      <span class="muted flow-invoice-no">Số HĐ {txn.invoiceNumber}</span>
+                    {/if}
+                  </div>
+                  {#if txn.note && txn.note !== flowTitle(txn)}
+                    <div class="sub flow-txn-note">{txn.note}</div>
+                  {/if}
+                  {#if txn.details}
+                    <TxnDetails
+                      details={txn.details}
+                      currency={txn.currency}
+                      transactionId={txn.id}
+                      hasReceiptImage={txn.hasReceiptImage}
+                      open
+                    />
+                  {/if}
+                </td>
+                <td>
+                  {txn.categoryName ?? '—'}
+                  {#if scopeLabel(txn.scope)}
+                    <div class="muted flow-scope">{scopeLabel(txn.scope)}</div>
+                  {/if}
+                </td>
+                <td>{txn.accountName}</td>
+                <td
+                  class="num"
+                  class:neg={txn.amountMinor < 0}
+                  class:pos={txn.amountMinor > 0}
+                >
+                  {formatDualSigned(txn.amountMinor, txn.currency, txn.baseAmountMinor)}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
 
     <h3>Theo tài khoản</h3>
     {#if flow.accounts.length === 0}
@@ -762,5 +856,69 @@
 
   tr.flow-current {
     background: var(--brand-soft);
+  }
+
+  .flow-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px 20px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+
+  .flow-head-text {
+    flex: 1 1 300px;
+    min-width: 0;
+  }
+
+  .flow-head-text .sub {
+    margin-bottom: 0;
+  }
+
+  .flow-toolbar {
+    margin-bottom: 0;
+  }
+
+  .flow-detail-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .flow-detail-head .muted {
+    font-size: 12px;
+  }
+
+  .flow-txns {
+    overflow-x: auto;
+    margin-bottom: 6px;
+  }
+
+  .flow-txns > table {
+    min-width: 760px;
+  }
+
+  .flow-txns > table > tbody > tr > td {
+    vertical-align: top;
+  }
+
+  .flow-txn-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .flow-invoice-no,
+  .flow-scope,
+  .flow-txn-note {
+    font-size: 11.5px;
+  }
+
+  .flow-txn-note {
+    margin: 2px 0 0;
   }
 </style>

@@ -138,7 +138,7 @@ a:hover {
 
 .shell {
   display: grid;
-  grid-template-columns: var(--sidebar-w) 1fr;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   grid-template-rows: 38px 1fr;
   min-height: 100vh;
 }
@@ -315,24 +315,45 @@ a:hover {
 }
 
 .segmented {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  width: max-content;
   gap: 2px;
   background: var(--selection);
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 2px;
 }
 
+.appearance .segmented {
+  display: grid;
+  width: 100%;
+}
+
 .segmented button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--muted);
   font-size: 11px;
   font-weight: 500;
   height: 21px;
-  border-radius: 5px;
-  padding: 0;
+  min-width: 44px;
+  padding: 0 10px;
+  border-radius: 6px;
+  white-space: nowrap;
   transition: background 0.12s ease, color 0.12s ease;
+}
+
+.segmented button:hover:not(.active) {
+  color: var(--ink);
+}
+
+.segmented button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--brand-soft);
 }
 
 .segmented button.active {
@@ -344,6 +365,7 @@ a:hover {
 
 :root[data-theme='dark'] .segmented button.active {
   background: #636366;
+  color: #fff;
 }
 
 .sidebar-foot {
@@ -366,6 +388,7 @@ a:hover {
   padding: 20px 32px 48px;
   max-width: 1120px;
   width: 100%;
+  min-width: 0;
 }
 
 /* ---------------------------------------------------------------- toolbar */
@@ -517,6 +540,7 @@ a:hover {
   padding: 18px 20px;
   margin-bottom: 18px;
   box-shadow: var(--shadow-sm);
+  overflow-x: auto;
 }
 
 .panel h2 {
@@ -1169,6 +1193,18 @@ code {
 .report-toolbar .btn {
   height: 32px;
   border-radius: 7px;
+}
+
+.report-toolbar .segmented {
+  height: 32px;
+  border-radius: 8px;
+}
+
+.report-toolbar .segmented button {
+  height: 28px;
+  min-width: 64px;
+  padding: 0 14px;
+  font-size: 12.5px;
 }
 
 .month-grid {

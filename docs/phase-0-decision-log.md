@@ -717,6 +717,61 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   `target\release\bundle\nsis\Flowly_0.1.0_x64-setup.exe` 5 853 670 B SHA-256
   `B96517233A805CE3653FE9AD0771E1DBCB08227150E49B6BC5C058AAE8170EB5`.
 
+## D34. Sửa switch Tuần/Tháng + chi tiết từng hóa đơn trong báo cáo nguồn tiền
+
+- **Yêu cầu**: nút chuyển (switch) trong UI bị lỗi (ảnh `image.png`); báo cáo
+  theo tuần phải **liệt kê chi tiết từng hóa đơn / giao dịch** chứ không chỉ
+  tổng số tiền đã tiêu.
+- **Switch button**: `.segmented` trong `apps/windows/src/app.css` trước đây
+  dùng `display: grid; grid-template-columns: repeat(3, 1fr)` nên switch 2 nút
+  (Tuần/Tháng) chỉ chiếm 2/3 chiều rộng, chừa một cột trống, và cao 21px lệch
+  với ô ngày 32px. Sửa thành `inline-grid` + `grid-auto-flow: column` +
+  `grid-auto-columns: minmax(0, 1fr)` (kích thước theo nội dung), nút có
+  `padding 0 10px`, `min-width 44px`, hover/focus rõ; `.appearance .segmented`
+  vẫn full-width cho 3 nút Sáng/Tự động/Tối. Trong `.report-toolbar`,
+  switch cao 32px, nút cao 28px, `min-width 64px`, `padding 0 14px`, chữ
+  12.5px; theme tối nút active `#636366` + chữ trắng.
+- **Chi tiết hóa đơn**:
+  - `xu-analytics`: thêm `SourceFlowTransaction` và trường
+    `SourceFlowReport.transactions`; `period_transactions` lấy đúng tập đã
+    duyệt như `cashflow` (`confirmed`, chưa xoá mềm, chưa gộp,
+    `transfer_group_id IS NULL`, trong `[from, to]`), join tài khoản + danh mục,
+    kèm `details_json` đã parse thành `TransactionDetails`, `vat_minor`,
+    `business_party`, `invoice_number`, `scope`, `base_amount_minor` và cờ
+    `has_receipt_image` qua `EXISTS` bảng `receipt_images`; sắp xếp theo ngày
+    tăng dần. Chuyển khoản nội bộ không nằm trong danh sách chi tiết.
+  - `types.ts`: thêm `SourceFlowTransactionDto` + `transactions` trong
+    `SourceFlowReportDto`; `mock.ts`: dữ liệu mẫu khớp tổng demo (lương
+    10.000.000 ₫; Grab 45.000 ₫; MOTA CAFE 85.000 ₫ kèm 3 món; cơm trưa
+    145.000 ₫; Bách Hóa Xanh 1.070.000 ₫ kèm 4 món).
+  - `report/+page.svelte`: mục **Chi tiết hóa đơn & giao dịch trong kỳ** ngay
+    dưới các thẻ tổng hợp: ngày, tên cửa hàng/nội dung, badge *Hóa đơn* + số
+    hóa đơn, danh mục + phân loại cá nhân/doanh nghiệp, tài khoản, số tiền
+    gốc/quy đổi VND (`formatDualSigned`); mỗi giao dịch có `TxnDetails` mở sẵn
+    (các món, VAT/giảm giá, trường hóa đơn, nội dung gốc, nút xem ảnh hóa đơn
+    gốc đã lưu nếu có). Sửa lỗi CSS để `min-width: 760px` chỉ áp cho bảng
+    ngoài (`.flow-txns > table`), không ép bảng món bên trong.
+  - Header mục nguồn tiền đổi sang `.flow-head` flex wrap; `.shell` dùng
+    `minmax(0, 1fr)`, `.main` thêm `min-width: 0`, `.panel` thêm
+    `overflow-x: auto` để bảng chi tiết rộng không đẩy tràn ngang cả trang.
+  - Banner nhắc thứ 7 thêm số giao dịch trong kỳ.
+- **Kiểm chứng**: `xu-analytics` **12** test pass (thêm
+  `source_flow_report_includes_invoice_details_and_receipt_image_flag` kiểm
+  tra danh sách khớp `transaction_count`, có/không gồm chuyển khoản nội bộ,
+  chi tiết món + cờ ảnh hóa đơn + thứ tự ngày; test cũ kiểm tra danh sách tuần
+  khớp số giao dịch); `xu-storage` **16** test pass; `cargo fmt -p xu-analytics
+  -p xu-windows -- --check` sạch; `cargo check -p xu-windows --offline` pass;
+  `npm run check` 0 lỗi/0 cảnh báo; `npm run test:format` 5/5; `npm run build`
+  thành công; `npm run tauri build` thành công. Xem trước trình duyệt (sáng +
+  tối, rộng 800/1000px): nút Tuần/Tháng bằng nhau 64×28px trong khung 32px,
+  không tràn trang ngang, bảng chi tiết và bảng món hiển thị đúng.
+- **Artifact build mới**: `target\release\xu.exe` 13 756 928 B SHA-256
+  `F0ABBEF96836C7FCE986E1FA21EF0AC36FA2A9B04CFD741B8E92E7E6F109B7B1`;
+  `target\release\xu-windows.exe` 20 966 400 B SHA-256
+  `2CE7D23BFD6B63099A4CDF5C701BE6BB88D29347E479BE58C362F9D2C077475C`;
+  `target\release\bundle\nsis\Flowly_0.1.0_x64-setup.exe` 5 860 711 B SHA-256
+  `0ED41BC557518F4837B75EB7DA893FB7795F8D7E93205F0BC3AA2ED7B390DA41`.
+
 ## Quyết định còn mở
 
 

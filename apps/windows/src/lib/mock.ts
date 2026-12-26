@@ -1,4 +1,4 @@
-import { todayIso } from './format';
+import { formatMoney, todayIso } from './format';
 import type {
   AccountDto,
   BusinessReportDto,
@@ -7,6 +7,7 @@ import type {
   FlowPeriodKind,
   SourceFlowReportDto,
   SourceFlowPointDto,
+  SourceFlowTransactionDto,
   StatusDto,
   SummaryDto,
   TxnDto,
@@ -477,6 +478,198 @@ function demoHistoryPoint(kind: FlowPeriodKind, anchor: Date, periodsBack: numbe
   };
 }
 
+function demoFlowDay(period: DemoPeriod, anchor: Date, daysBack: number): string {
+  const start = parseLocalIso(period.from);
+  const end = parseLocalIso(period.to);
+  const clamped = Math.min(Math.max(anchor.getTime(), start.getTime()), end.getTime());
+  const day = addDays(new Date(clamped), -daysBack);
+  return localIso(day.getTime() < start.getTime() ? start : day);
+}
+
+/** Browser-preview invoices/receipts matching the demo cashflow totals:
+ * +10.000.000 income and 1.345.000 spent (45k + 1.070k + 85k + 145k). */
+function demoFlowTransactions(
+  period: DemoPeriod,
+  anchor: Date
+): SourceFlowTransactionDto[] {
+  const salaryDay = demoFlowDay(period, anchor, 4);
+  const grabDay = demoFlowDay(period, anchor, 3);
+  const cafeDay = demoFlowDay(period, anchor, 2);
+  const lunchDay = demoFlowDay(period, anchor, 1);
+  const marketDay = demoFlowDay(period, anchor, 0);
+  const dayLabel = (iso: string) => {
+    const [year, month, day] = iso.split('-');
+    return `${day}/${month}/${year}`;
+  };
+  return [
+    {
+      id: 'demo-flow-salary',
+      occurredDate: salaryDay,
+      note: 'Lương tháng 12',
+      categoryName: 'Lương',
+      accountName: 'MB Bank',
+      currency: 'VND',
+      amountMinor: 10_000_000,
+      baseAmountMinor: 10_000_000,
+      fxRateNum: null,
+      fxRateDen: null,
+      vatMinor: null,
+      businessParty: null,
+      invoiceNumber: null,
+      scope: 'personal',
+      details: null,
+      hasReceiptImage: false
+    },
+    {
+      id: 'demo-flow-grab',
+      occurredDate: grabDay,
+      note: 'GRAB* RIDE',
+      categoryName: 'Grab/Taxi',
+      accountName: 'MB Bank',
+      currency: 'VND',
+      amountMinor: -45_000,
+      baseAmountMinor: -45_000,
+      fxRateNum: null,
+      fxRateDen: null,
+      vatMinor: null,
+      businessParty: null,
+      invoiceNumber: null,
+      scope: 'personal',
+      details: null,
+      hasReceiptImage: false
+    },
+    {
+      id: 'demo-flow-cafe',
+      occurredDate: cafeDay,
+      note: 'MOTA CAFE',
+      categoryName: 'Ăn uống',
+      accountName: 'MoMo',
+      currency: 'VND',
+      amountMinor: -85_000,
+      baseAmountMinor: -85_000,
+      fxRateNum: null,
+      fxRateDen: null,
+      vatMinor: null,
+      businessParty: 'MOTA CAFE',
+      invoiceNumber: '111800005',
+      scope: 'personal',
+      details: {
+        kind: 'receipt',
+        items: [
+          {
+            name: 'Got-a-kiwi Green Tea (Tra Kiwi)',
+            quantity: '1',
+            unitPriceMinor: 35_000,
+            amountMinor: 35_000
+          },
+          {
+            name: 'Fra vi',
+            quantity: '1',
+            unitPriceMinor: 30_000,
+            amountMinor: 30_000
+          },
+          {
+            name: 'hot de fra vi',
+            quantity: '1',
+            unitPriceMinor: 30_000,
+            amountMinor: 30_000
+          }
+        ],
+        fields: [
+          { label: 'Cửa hàng', value: 'MOTA CAFE' },
+          { label: 'Ngày', value: dayLabel(cafeDay) },
+          { label: 'Số hóa đơn', value: '111800005' },
+          { label: 'Tổng tiền', value: formatMoney(85_000, 'VND') },
+          { label: 'Giảm giá / tiết kiệm', value: formatMoney(10_000, 'VND') },
+          { label: 'Tiền tệ', value: 'VND' }
+        ],
+        rawText:
+          'MOTA CAFE\nHOA DON BAN HANG\nNgay 17/11/18 So: 111800005\n' +
+          'Got-a-kiwi Green Tea (Tra Kiwi) 1 35.000 35.000\n' +
+          'Fra vi 1 30.000 30.000\nhot de fra vi 1 30.000 30.000\n' +
+          'Tong 95.000\nGiam gia 10.000\nKhach tra 85.000',
+        source: 'OCR vi-VN'
+      },
+      hasReceiptImage: false
+    },
+    {
+      id: 'demo-flow-lunch',
+      occurredDate: lunchDay,
+      note: 'Cơm trưa văn phòng',
+      categoryName: 'Ăn uống',
+      accountName: 'MoMo',
+      currency: 'VND',
+      amountMinor: -145_000,
+      baseAmountMinor: -145_000,
+      fxRateNum: null,
+      fxRateDen: null,
+      vatMinor: null,
+      businessParty: null,
+      invoiceNumber: null,
+      scope: 'personal',
+      details: null,
+      hasReceiptImage: false
+    },
+    {
+      id: 'demo-flow-bhx',
+      occurredDate: marketDay,
+      note: 'Bách Hóa Xanh',
+      categoryName: 'Đi chợ',
+      accountName: 'MB Bank',
+      currency: 'VND',
+      amountMinor: -1_070_000,
+      baseAmountMinor: -1_070_000,
+      fxRateNum: null,
+      fxRateDen: null,
+      vatMinor: null,
+      businessParty: 'Bách Hóa Xanh',
+      invoiceNumber: 'BHX-0042',
+      scope: 'personal',
+      details: {
+        kind: 'receipt',
+        items: [
+          {
+            name: 'Thịt heo ba rọi',
+            quantity: '1',
+            unitPriceMinor: 420_000,
+            amountMinor: 420_000
+          },
+          {
+            name: 'Rau củ quả',
+            quantity: '1',
+            unitPriceMinor: 180_000,
+            amountMinor: 180_000
+          },
+          {
+            name: 'Gạo ST25 5kg',
+            quantity: '1',
+            unitPriceMinor: 320_000,
+            amountMinor: 320_000
+          },
+          {
+            name: 'Nước mắm',
+            quantity: '2',
+            unitPriceMinor: 75_000,
+            amountMinor: 150_000
+          }
+        ],
+        fields: [
+          { label: 'Cửa hàng', value: 'Bách Hóa Xanh' },
+          { label: 'Ngày', value: dayLabel(marketDay) },
+          { label: 'Số hóa đơn', value: 'BHX-0042' },
+          { label: 'Tổng tiền', value: formatMoney(1_070_000, 'VND') },
+          { label: 'Tiền tệ', value: 'VND' }
+        ],
+        rawText:
+          'BACH HOA XANH\nThit heo ba roi 1 420.000\nRau cu qua 1 180.000\n' +
+          'Gao ST25 5kg 1 320.000\nNuoc mam 2 75.000 150.000\nTong 1.070.000',
+        source: 'OCR vi-VN'
+      },
+      hasReceiptImage: false
+    }
+  ];
+}
+
 export function demoSourceFlow(
   kind: FlowPeriodKind,
   anchorIso: string,
@@ -490,6 +683,7 @@ export function demoSourceFlow(
     historyPoints.push(demoHistoryPoint(kind, anchor, back));
   }
   const selected = historyPoints[historyPoints.length - 1] ?? demoHistoryPoint(kind, anchor, 0);
+  const transactions = demoFlowTransactions(period, anchor);
   return {
     kind,
     key: period.key,
@@ -509,12 +703,12 @@ export function demoSourceFlow(
         currency: 'VND',
         openingMinor: 1_500_000,
         inflowMinor: 10_000_000,
-        outflowMinor: 1_700_000,
-        netMinor: 8_300_000,
-        closingMinor: 9_800_000,
+        outflowMinor: 1_615_000,
+        netMinor: 8_385_000,
+        closingMinor: 9_885_000,
         inflowBaseMinor: 10_000_000,
-        outflowBaseMinor: 1_700_000,
-        netBaseMinor: 8_300_000,
+        outflowBaseMinor: 1_615_000,
+        netBaseMinor: 8_385_000,
         transactionCount: 4
       },
       {
@@ -524,29 +718,24 @@ export function demoSourceFlow(
         currency: 'VND',
         openingMinor: 0,
         inflowMinor: 500_000,
-        outflowMinor: 145_000,
-        netMinor: 355_000,
-        closingMinor: 355_000,
+        outflowMinor: 230_000,
+        netMinor: 270_000,
+        closingMinor: 270_000,
         inflowBaseMinor: 500_000,
-        outflowBaseMinor: 145_000,
-        netBaseMinor: 355_000,
-        transactionCount: 2
+        outflowBaseMinor: 230_000,
+        netBaseMinor: 270_000,
+        transactionCount: 3
       }
     ],
     incomeSources: [
       {
         categoryId: 'cat-salary',
         name: 'Lương',
-        totalMinor: 9_500_000,
-        transactionCount: 1
-      },
-      {
-        categoryId: 'cat-other-income',
-        name: 'Thu nhập khác',
-        totalMinor: 500_000,
+        totalMinor: 10_000_000,
         transactionCount: 1
       }
     ],
+    transactions,
     history: historyPoints
   };
 }
