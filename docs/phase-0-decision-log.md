@@ -620,6 +620,103 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   `Flowly_0.1.0_x64-setup.exe` 5 834 321 B SHA-256
   `7BC36286D2491AF495BED45C9F258B7DC376BA1C9C97C44B0A184C7D07115B6A`.
 
+## D32. Sửa loading OCR ở theme tối + chống tên rác Tesseract thắng Windows OCR
+
+- **Yêu cầu**: màn tải gói OCR khi ở theme tối bị một khung nền sáng; ảnh
+  `images (1).jpg` (`MOTA CAFE`) lúc đã cài gói Tesseract lại bị đọc tên/dòng
+  hàng rác (`MOTA CAFE` tách thành các item vô nghĩa) trong khi lúc chưa cài
+  Windows OCR đọc sạch. Gói OCR đã cài phải đọc tiếng Việt có dấu và **không
+  kém hơn lúc chưa cài**.
+- **Theme tối**: `.progress-wrap` trong `apps/windows/src/routes/settings/+page.svelte`
+  đổi nền từ `var(--surface-2, #f6f7f6)` sang `var(--panel-2)` và thêm
+  `color: var(--ink)` để khung tiến độ tải gói theo đúng theme sáng/tối.
+- **Chống hồi quy OCR**: thêm `name_gibberish_penalty(name)` trong
+  `crates/xu-ocr/src/lib.rs`, trừ vào `items_quality` (tối đa 80) và
+  `seller_quality` (tối đa 80); phạt ký tự lạ (`| ; " ~ ^ \` \ ¦`, `+`),
+  token không có nguyên âm (≥2 ký tự), token quá dài (≥12), cụm phụ âm dài
+  (≥4/≥5), ký tự lặp 3 lần, quá nhiều token (>10/>14) hoặc chữ cái (>48/>70),
+  ≥2 token chứa số trong tên, tỷ lệ nguyên âm thấp. Tên tiếng Việt/Anh bình
+  thường (`Trà sữa trân châu`, `Cà phê sữa đá`, `Highlands`, `Starbucks`)
+  không bị trừ. Nhờ vậy khi hoà điểm (hoặc Tesseract chỉ "nhiều chữ" hơn nhờ
+  chuỗi rác) thì Windows OCR sạch vẫn thắng; khi Tesseract sạch và hoà/điểm
+  cao hơn vẫn thắng để giữ dấu tiếng Việt.
+- **Kiểm chứng**: thêm
+  `gibberish_names_are_penalized_but_clean_vietnamese_names_are_not` và
+  `prefers_clean_windows_parse_over_tesseract_with_gibberish_items` (mô phỏng
+  đúng ca `MOTA CAFE` với 3 item rác của Tesseract); `xu-ocr` **51** unit test
+  pass. Integration 10 ảnh thật pass cả hai trạng thái (release có gói:
+  1 passed, 188,55 s; debug không gói: 1 passed, 877,92 s). Smoke CLI
+  `xu.exe ocr <ảnh> --json` trên 10 ảnh:
+  - Có gói: `images (1).jpg` chọn Windows OCR kèm cảnh báo, `MOTA CAFE` /
+    ngày 2018-11-17 / SĐ 111800005 / tổng 85.000 / giảm 10.000 / 3 item sạch
+    `Got-a-kiwi Green Tea (Tra Kiwi)`, `Fra vi`, `hot de fra vi`; tổng hợp
+    10 ảnh giữ nguyên mức D31: ngày 8/10, tổng 9/10, người bán 8/10, VAT
+    2/10, item 9/10.
+  - Không gói: ngày 5/10, tổng 7/10, người bán 10/10, VAT 2/10, item 6/10
+    (Windows OCR như trước; `images (1).jpg` vẫn đủ ngày/tổng/SĐ/3 item).
+  - Không có ảnh nào lỗi/không đọc được; gói được trả lại nguyên trạng sau
+    khi test không gói.
+
+## D33. Nguồn tiền theo tuần/tháng + báo cáo/nhắc cuối tuần thứ 7
+
+- **Yêu cầu**: theo dõi **nguồn tiền** theo tuần và tháng, có thông báo/báo
+  cáo vào **cuối tuần (thứ 7)**; không dịch vụ ngoài, không gửi dữ liệu đi.
+- **Định nghĩa**:
+  - *Nguồn tiền* gồm **tài khoản** (ví/ngân hàng/thẻ/tiết kiệm đang dùng) và
+    **danh mục thu nhập**. Báo cáo mỗi kỳ gồm: tiền vào, tiền ra, ròng, số
+    giao dịch (không tính chuyển khoản nội bộ); từng tài khoản: số dư đầu kỳ,
+    tiền vào, tiền ra, ròng, số dư cuối kỳ (đã gồm chuyển khoản nội bộ để số
+    dư khớp thực tế), kèm quy đổi VND nếu là ngoại tệ; thu nhập theo danh
+    mục; lịch sử các kỳ trước.
+  - Kỳ **tuần**: thứ 2 → chủ nhật (`Tuần DD/MM – DD/MM/YYYY`, khoá
+    `week-YYYY-MM-DD` của thứ 2). Kỳ **tháng**: tháng dương lịch (khoá
+    `month-YYYY-MM`). Lịch sử tối đa 60 kỳ; UI mặc định 8 tuần / 12 tháng.
+  - Chỉ tính giao dịch `confirmed`, chưa xoá mềm, chưa gộp, neo theo
+    `occurred_date`; bỏ qua `transfer_group_id` khi tính thu/chi/ròng, thu
+    nhập theo nguồn nhưng vẫn tính vào biến động số dư tài khoản. Số dư đầu
+    kỳ = `opening_balance_minor` + mọi giao dịch confirmed trước kỳ (cùng quy
+    tắc `account_balances`: tài khoản VND dùng `base_amount_minor`, tài khoản
+    ngoại tệ dùng `amount_minor`).
+- **Engine**: `crates/xu-analytics/src/lib.rs` thêm `FlowPeriodKind`,
+  `SourceAccountFlow`, `IncomeSource`, `SourceFlowPoint`, `SourceFlowReport`,
+  `source_flow_report(conn, ledger_id, kind, anchor, history_periods)`; dùng
+  `time` (đã có trong workspace) để tính tuần/tháng, không thêm crate ngoài.
+- **Tauri**: thêm lệnh `source_flow(period, anchor?, history?)`,
+  `weekly_report_reminder(today?)`, `ack_weekly_report(today?)`. Nhắc tuần
+  tính theo **thứ 7 gần nhất** (nếu mở app sau thứ 7 vẫn nhắc kỳ tuần vừa
+  đóng), lưu trạng thái đã xem trong `app_meta` khoá `weekly_report_ack` (giá
+  trị là khoá tuần, ví dụ `week-2026-12-21`) — chỉ trong DB mã hoá, không gửi
+  đi đâu. `xu_storage::meta_get/meta_set` được mở `pub` để dùng.
+- **UI**:
+  - `report/+page.svelte` thêm mục **Nguồn tiền theo tuần / tháng**
+    (`#nguon-tien`): chọn Tuần/Tháng, ngày trong kỳ, nút kỳ trước / Hôm nay
+    / kỳ sau; thẻ tiền vào/ra/ròng/giao dịch; bảng theo tài khoản; bảng thu
+    nhập theo nguồn; bảng lịch sử các kỳ (bấm *Xem* để nhảy kỳ). Có nút *Đã
+    xem báo cáo* khi tuần đang xem là tuần chưa đánh dấu.
+  - `+layout.svelte`: banner **“Báo cáo cuối tuần đã sẵn sàng”** toàn cục khi
+    `app.reminder.pending` (kèm số liệu vào/ra/ròng, nút *Xem báo cáo* tới
+    `#nguon-tien` và *Đã xem*); `requestUserAttention(Critical)` nháy taskbar
+    1 lần/tuần (thêm quyền `core:window:allow-request-user-attention` trong
+    capabilities); kiểm tra lại mỗi 60 giây và khi cửa sổ hiện lại để báo cáo
+    đến hạn lúc thứ 7 xuất hiện dù app mở liên tục. Không thêm crate
+    notification/tray mới; hoạt động hoàn toàn offline.
+  - `state.svelte.ts` giữ `reminder`, `refreshReminder()`,
+    `acknowledgeReminder()`; `backend.ts`/`types.ts` thêm DTO + wrapper Tauri;
+    `mock.ts` có demo cho chế độ xem trước trình duyệt.
+- **Kiểm chứng**: `xu-analytics` **11** unit test pass (thêm
+  `source_flow_report_tracks_accounts_transfers_and_income_sources`: chuyển
+  khoản nội bộ không tính thu/chi nhưng đổi số dư hai tài khoản; đầu/cuối kỳ
+  tháng; lịch sử tuần/tháng; thu nhập theo danh mục); `xu-storage` **16**
+  test pass; `xu-ocr` **51** test pass; `npm run check` 0 lỗi/0 cảnh báo;
+  `npm run test:format` 5/5; `npm run build` thành công; `npm run tauri build`
+  thành công.
+- **Artifact build mới**: `target\release\xu.exe` 13 756 928 B SHA-256
+  `7E40161D2DD85100E3D33EC3944CA05F3758872C2C2CAF51CD4F30682C0F7D64`;
+  `target\release\xu-windows.exe` 20 945 920 B SHA-256
+  `3FEF5EA7888AF0A08D349C4E6D4FD8E728CF1DAEAFC3F057239F3BD42DF2D8E5`;
+  `target\release\bundle\nsis\Flowly_0.1.0_x64-setup.exe` 5 853 670 B SHA-256
+  `B96517233A805CE3653FE9AD0771E1DBCB08227150E49B6BC5C058AAE8170EB5`.
+
 ## Quyết định còn mở
 
 

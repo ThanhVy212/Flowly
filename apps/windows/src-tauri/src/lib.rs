@@ -15,8 +15,9 @@ use tauri::State;
 use uuid::Uuid;
 
 use xu_analytics::{
-    account_balances, business_report, business_report_csv, cashflow, checkpoint_drift,
-    monthly_scope_series, net_worth, pending_summary, scope_split, top_categories,
+    FlowPeriodKind, account_balances, business_report, business_report_csv, cashflow,
+    checkpoint_drift, monthly_scope_series, net_worth, pending_summary, scope_split,
+    source_flow_report, top_categories,
 };
 use xu_categorize::{RuleInput, build_default_rules, matching_rule};
 use xu_domain::account::AccountType;
@@ -27,10 +28,15 @@ use xu_ingest::amount::parse_amount_minor;
 use xu_ingest::notification::parse_notification as parse_bank_notification;
 use xu_ingest::service::Ingestor;
 use xu_ingest::statement::{AmountConvention, ColumnMap, StatementProfile, read_statement_file};
-use xu_storage::{Db, Ledger, NewAccount, NewCheckpoint, NewTransaction, TxnQuery};
+use xu_storage::{
+    Db, Ledger, NewAccount, NewCheckpoint, NewTransaction, TxnQuery, meta_get, meta_set,
+};
 
 const KEY_ENV: &str = "XU_DB_KEY";
 const BACKUP_PASSWORD_MIN: usize = 12;
+/// `app_meta` key holding the week key (`week-YYYY-MM-DD`) of the latest
+/// Saturday weekly report the user already acknowledged.
+const WEEKLY_REPORT_ACK_KEY: &str = "weekly_report_ack";
 
 // ---------------------------------------------------------------------------
 // State
@@ -372,6 +378,27 @@ struct BusinessReportDto {
     vat_minor: i64,
     reimbursable_minor: i64,
     reported_count: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WeeklyReportReminderDto {
+    week_key: String,
+    week_label: String,
+    week_from: String,
+    week_to: String,
+    /// Saturday on which this week's report became due.
+    report_date: String,
+    today: String,
+    is_saturday: bool,
+    /// True while the user has not acknowledged this week's report yet.
+    pending: bool,
+    acknowledged: bool,
+    currency: String,
+    inflow_minor: i64,
+    outflow_minor: i64,
+    net_minor: i64,
+    transaction_count: i64,
 }
 
 #[derive(Serialize)]
@@ -1092,6 +1119,96 @@ fn export_business_report(
     })
 }
 
+fn parse_flow_kind(period: &str) -> Result<FlowPeriodKind> {
+    match period {
+        "week" => Ok(FlowPeriodKind::Week),
+        "month" => Ok(FlowPeriodKind::Month),
+        other => bail!("kỳ báo cáo không hợp lệ: {other} (chỉ nhận week/month)"),
+    }
+}
+
+fn latest_saturday(today: time::Date) -> time::Date {
+    let monday_index = i64::from(today.weekday().number_days_from_monday());
+    let days_since_saturday = (monday_index + 2) % 7;
+    today - time::Duration::days(days_since_saturday)
+}
+
+fn weekly_reminder_inner(db: &Db, ledger_id: Uuid, today: &str) -> Result<WeeklyReportReminderDto> {
+    let today_date = xu_domain::timeutil::parse_date(today)
+        .with_context(|| format!("ngày không hợp lệ: {today}"))?;
+    let saturday = latest_saturday(today_date);
+    let report_date = xu_domain::timeutil::date_to_string(saturday);
+    let report = source_flow_report(db.conn(), ledger_id, FlowPeriodKind::Week, &report_date, 0)?;
+    let acknowledged = meta_get(db.conn(), WEEKLY_REPORT_ACK_KEY)?.as_deref() == Some(&report.key);
+    Ok(WeeklyReportReminderDto {
+        week_key: report.key,
+        week_label: report.label,
+        week_from: report.from,
+        week_to: report.to,
+        report_date: report_date.clone(),
+        today: today.to_string(),
+        is_saturday: today == report_date,
+        pending: !acknowledged,
+        acknowledged,
+        currency: report.currency,
+        inflow_minor: report.inflow_minor,
+        outflow_minor: report.outflow_minor,
+        net_minor: report.net_minor,
+        transaction_count: report.transaction_count,
+    })
+}
+
+/// Per-week/month money sources report for the selected anchor date. `period`
+/// is `week` or `month`; `history` is how many periods (including the selected
+/// one) to include in the history strip.
+#[tauri::command]
+fn source_flow(
+    state: State<'_, AppState>,
+    period: String,
+    anchor: Option<String>,
+    history: Option<u32>,
+) -> std::result::Result<xu_analytics::SourceFlowReport, String> {
+    let kind = parse_flow_kind(&period).map_err(|error| format!("{error:#}"))?;
+    let anchor = anchor.unwrap_or_else(now_local_date_string);
+    let history = history.unwrap_or(8).clamp(0, 60);
+    with_db(&state, |db, ledger, _| {
+        Ok(source_flow_report(
+            db.conn(),
+            ledger.id,
+            kind,
+            &anchor,
+            history,
+        )?)
+    })
+}
+
+/// The latest weekly report due on Saturday (or the last Saturday if the app
+/// opens later), with its acknowledgement state. Used for the in-app reminder
+/// banner; nothing is sent anywhere, the state lives in the encrypted DB.
+#[tauri::command]
+fn weekly_report_reminder(
+    state: State<'_, AppState>,
+    today: Option<String>,
+) -> std::result::Result<WeeklyReportReminderDto, String> {
+    let today = today.unwrap_or_else(now_local_date_string);
+    with_db(&state, |db, ledger, _| {
+        weekly_reminder_inner(db, ledger.id, &today)
+    })
+}
+
+#[tauri::command]
+fn ack_weekly_report(
+    state: State<'_, AppState>,
+    today: Option<String>,
+) -> std::result::Result<WeeklyReportReminderDto, String> {
+    let today = today.unwrap_or_else(now_local_date_string);
+    with_db(&state, |db, ledger, _| {
+        let reminder = weekly_reminder_inner(db, ledger.id, &today)?;
+        meta_set(db.conn(), WEEKLY_REPORT_ACK_KEY, &reminder.week_key)?;
+        weekly_reminder_inner(db, ledger.id, &today)
+    })
+}
+
 #[tauri::command]
 fn summary(
     state: State<'_, AppState>,
@@ -1572,6 +1689,9 @@ pub fn run() {
             set_transaction_category,
             set_transaction_scope,
             scope_overview,
+            source_flow,
+            weekly_report_reminder,
+            ack_weekly_report,
             business_report_for,
             export_business_report,
             summary,

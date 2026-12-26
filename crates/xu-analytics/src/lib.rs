@@ -161,6 +161,87 @@ pub struct BusinessReport {
     pub reported_count: i64,
 }
 
+/// Week (Monday–Sunday) or calendar month.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowPeriodKind {
+    Week,
+    Month,
+}
+
+/// Where the money of one period sat and how it moved: one row per active
+/// account ("nguồn tiền"). Amounts are in the account's own currency, matching
+/// the balance shown on the dashboard; `*_base_minor` fields are VND.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAccountFlow {
+    pub account_id: Uuid,
+    pub name: String,
+    pub account_type: String,
+    pub currency: String,
+    /// Balance at the start of the period (before `from`).
+    pub opening_minor: i64,
+    /// Confirmed money in during the period, including internal transfers.
+    pub inflow_minor: i64,
+    /// Confirmed money out during the period (positive magnitude), including
+    /// internal transfers.
+    pub outflow_minor: i64,
+    pub net_minor: i64,
+    /// Balance at the end of the period (`opening + inflow - outflow`).
+    pub closing_minor: i64,
+    /// Money in/out in base VND (also includes internal transfers).
+    pub inflow_base_minor: i64,
+    pub outflow_base_minor: i64,
+    pub net_base_minor: i64,
+    pub transaction_count: i64,
+}
+
+/// One income source (category) feeding the period's money in. Internal
+/// transfers are excluded so moving money between own accounts is not income.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomeSource {
+    pub category_id: Option<Uuid>,
+    pub name: String,
+    pub total_minor: i64,
+    pub transaction_count: i64,
+}
+
+/// Compact bucket for the week/month history strip.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFlowPoint {
+    pub key: String,
+    pub label: String,
+    pub from: String,
+    pub to: String,
+    /// Income/expense excluding transfers and merged/deleted/pending rows.
+    pub inflow_minor: i64,
+    pub outflow_minor: i64,
+    pub net_minor: i64,
+    pub transaction_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFlowReport {
+    pub kind: FlowPeriodKind,
+    pub key: String,
+    pub label: String,
+    pub from: String,
+    pub to: String,
+    pub currency: String,
+    /// Income/expense for the period excluding internal transfers.
+    pub inflow_minor: i64,
+    pub outflow_minor: i64,
+    pub net_minor: i64,
+    pub transaction_count: i64,
+    pub accounts: Vec<SourceAccountFlow>,
+    pub income_sources: Vec<IncomeSource>,
+    /// Oldest first, ends with the selected period (when history > 0).
+    pub history: Vec<SourceFlowPoint>,
+}
+
 /// Balances per account: opening balance plus confirmed, non-merged, non-deleted
 /// rows. Pending rows are counted separately so the UI can show "3 chờ duyệt".
 pub fn account_balances(conn: &Connection, ledger_id: Uuid) -> Result<Vec<AccountBalance>> {
@@ -519,6 +600,264 @@ pub fn monthly_scope_series(
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+// ---------------------------------------------------------------------------
+// Money sources (nguồn tiền) by week / month
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct FlowPeriod {
+    key: String,
+    label: String,
+    from: String,
+    to: String,
+}
+
+fn parse_anchor(anchor: &str) -> Result<time::Date> {
+    xu_domain::timeutil::parse_date(anchor)
+        .map_err(|error| AnalyticsError::Other(format!("ngày không hợp lệ {anchor:?}: {error}")))
+}
+
+fn short_dmy(date: time::Date) -> String {
+    format!("{:02}/{:02}", date.day(), u8::from(date.month()))
+}
+
+fn short_dmy_year(date: time::Date) -> String {
+    format!(
+        "{:02}/{:02}/{:04}",
+        date.day(),
+        u8::from(date.month()),
+        date.year()
+    )
+}
+
+/// Period containing `anchor`: Monday–Sunday for a week, calendar month for a
+/// month. `key` is stable and used to remember which weekly report the user
+/// already acknowledged.
+fn flow_period(kind: FlowPeriodKind, anchor: time::Date) -> FlowPeriod {
+    use time::{Date, Duration, Month};
+    match kind {
+        FlowPeriodKind::Week => {
+            let offset = anchor.weekday().number_days_from_monday() as i64;
+            let start = anchor - Duration::days(offset);
+            let end = start + Duration::days(6);
+            FlowPeriod {
+                key: format!("week-{}", xu_domain::timeutil::date_to_string(start)),
+                label: format!("Tuần {} – {}", short_dmy(start), short_dmy_year(end)),
+                from: xu_domain::timeutil::date_to_string(start),
+                to: xu_domain::timeutil::date_to_string(end),
+            }
+        }
+        FlowPeriodKind::Month => {
+            let first = Date::from_calendar_date(anchor.year(), anchor.month(), 1)
+                .expect("day 1 is valid for every month");
+            let (next_year, next_month) = if u8::from(anchor.month()) == 12 {
+                (anchor.year() + 1, 1u8)
+            } else {
+                (anchor.year(), u8::from(anchor.month()) + 1)
+            };
+            let next_first = Date::from_calendar_date(
+                next_year,
+                Month::try_from(next_month).expect("month 1..=12"),
+                1,
+            )
+            .expect("first day is valid");
+            let end = next_first - Duration::days(1);
+            FlowPeriod {
+                key: format!("month-{:04}-{:02}", anchor.year(), u8::from(anchor.month())),
+                label: format!("Tháng {:02}/{:04}", u8::from(anchor.month()), anchor.year()),
+                from: xu_domain::timeutil::date_to_string(first),
+                to: xu_domain::timeutil::date_to_string(end),
+            }
+        }
+    }
+}
+
+fn shift_anchor(kind: FlowPeriodKind, anchor: time::Date, periods_back: u32) -> time::Date {
+    use time::{Date, Duration, Month};
+    match kind {
+        FlowPeriodKind::Week => anchor - Duration::weeks(i64::from(periods_back)),
+        FlowPeriodKind::Month => {
+            let months = i64::from(anchor.year()) * 12 + i64::from(u8::from(anchor.month()))
+                - 1
+                - i64::from(periods_back);
+            let year = months.div_euclid(12) as i32;
+            let month = (months.rem_euclid(12) + 1) as u8;
+            Date::from_calendar_date(year, Month::try_from(month).expect("month 1..=12"), 1)
+                .expect("first day is valid")
+        }
+    }
+}
+
+fn source_accounts(
+    conn: &Connection,
+    ledger_id: Uuid,
+    from: &str,
+    to: &str,
+) -> Result<Vec<SourceAccountFlow>> {
+    let accounts: Vec<(Uuid, String, String, String, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, type, currency, opening_balance_minor
+             FROM accounts
+             WHERE ledger_id = ?1 AND deleted_at IS NULL AND is_archived = 0
+             ORDER BY type, name",
+        )?;
+        let rows = stmt.query_map([ledger_id.to_string()], |row| {
+            Ok((
+                parse_uuid(row.get::<_, String>(0)?)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+
+    let mut out = Vec::with_capacity(accounts.len());
+    for (account_id, name, account_type, currency, opening_balance) in accounts {
+        // Same effective amount rule as `account_balances`: VND accounts move
+        // by base VND, foreign accounts by their own currency.
+        let (opening_delta, inflow, outflow, count): (i64, i64, i64, i64) = conn.query_row(
+            "SELECT
+               COALESCE(SUM(CASE WHEN t.occurred_date < ?2 THEN
+                 CASE WHEN ?3 = 'VND' THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                      ELSE t.amount_minor END
+                 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN t.occurred_date BETWEEN ?2 AND ?4 AND
+                 (CASE WHEN ?3 = 'VND' THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                       ELSE t.amount_minor END) > 0 THEN
+                 CASE WHEN ?3 = 'VND' THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                      ELSE t.amount_minor END
+                 ELSE 0 END), 0),
+               COALESCE(-SUM(CASE WHEN t.occurred_date BETWEEN ?2 AND ?4 AND
+                 (CASE WHEN ?3 = 'VND' THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                       ELSE t.amount_minor END) < 0 THEN
+                 CASE WHEN ?3 = 'VND' THEN COALESCE(t.base_amount_minor, t.amount_minor)
+                      ELSE t.amount_minor END
+                 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN t.occurred_date BETWEEN ?2 AND ?4 THEN 1 ELSE 0 END), 0)
+             FROM transactions t
+             WHERE t.ledger_id = ?1 AND t.account_id = ?5 AND t.status = 'confirmed'
+               AND t.deleted_at IS NULL AND t.merged_into_id IS NULL",
+            rusqlite::params![
+                ledger_id.to_string(),
+                from,
+                currency,
+                to,
+                account_id.to_string()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        let (inflow_base, outflow_base): (i64, i64) = conn.query_row(
+            "SELECT
+               COALESCE(SUM(CASE WHEN t.base_amount_minor > 0 THEN t.base_amount_minor ELSE 0 END), 0),
+               COALESCE(-SUM(CASE WHEN t.base_amount_minor < 0 THEN t.base_amount_minor ELSE 0 END), 0)
+             FROM transactions t
+             WHERE t.ledger_id = ?1 AND t.account_id = ?2 AND t.status = 'confirmed'
+               AND t.deleted_at IS NULL AND t.merged_into_id IS NULL
+               AND t.occurred_date BETWEEN ?3 AND ?4",
+            rusqlite::params![ledger_id.to_string(), account_id.to_string(), from, to],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let opening = opening_balance.saturating_add(opening_delta);
+        let net = inflow.saturating_sub(outflow);
+        out.push(SourceAccountFlow {
+            account_id,
+            name,
+            account_type,
+            currency,
+            opening_minor: opening,
+            inflow_minor: inflow,
+            outflow_minor: outflow,
+            net_minor: net,
+            closing_minor: opening.saturating_add(net),
+            inflow_base_minor: inflow_base,
+            outflow_base_minor: outflow_base,
+            net_base_minor: inflow_base.saturating_sub(outflow_base),
+            transaction_count: count,
+        });
+    }
+    Ok(out)
+}
+
+fn income_sources(
+    conn: &Connection,
+    ledger_id: Uuid,
+    from: &str,
+    to: &str,
+) -> Result<Vec<IncomeSource>> {
+    let mut stmt = conn.prepare(
+        "SELECT c.id, COALESCE(c.name, 'Chưa phân loại'),
+                COALESCE(SUM(COALESCE(t.base_amount_minor, t.amount_minor)), 0),
+                COUNT(*)
+         FROM transactions t
+         LEFT JOIN categories c ON c.id = t.category_id
+         WHERE t.ledger_id = ?1 AND t.status = 'confirmed' AND t.deleted_at IS NULL
+           AND t.merged_into_id IS NULL AND t.transfer_group_id IS NULL
+           AND COALESCE(t.base_amount_minor, t.amount_minor) > 0
+           AND t.occurred_date BETWEEN ?2 AND ?3
+         GROUP BY c.id
+         ORDER BY SUM(COALESCE(t.base_amount_minor, t.amount_minor)) DESC, COALESCE(c.name, '')",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![ledger_id.to_string(), from, to], |row| {
+        Ok(IncomeSource {
+            category_id: parse_opt_uuid(row.get::<_, Option<String>>(0)?)?,
+            name: row.get(1)?,
+            total_minor: row.get(2)?,
+            transaction_count: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// Money sources for one week/month: per-account opening/in/out/closing and
+/// income grouped by category, plus a compact history of previous periods.
+/// Pending/deleted/merged rows never count; internal transfers affect account
+/// balances but are excluded from income/expense totals and income sources.
+pub fn source_flow_report(
+    conn: &Connection,
+    ledger_id: Uuid,
+    kind: FlowPeriodKind,
+    anchor: &str,
+    history_periods: u32,
+) -> Result<SourceFlowReport> {
+    let date = parse_anchor(anchor)?;
+    let period = flow_period(kind, date);
+    let flow = cashflow(conn, ledger_id, &period.from, &period.to)?;
+    let accounts = source_accounts(conn, ledger_id, &period.from, &period.to)?;
+    let income_sources = income_sources(conn, ledger_id, &period.from, &period.to)?;
+    let mut history = Vec::new();
+    for index in (0..history_periods.min(60)).rev() {
+        let bucket = flow_period(kind, shift_anchor(kind, date, index));
+        let bucket_flow = cashflow(conn, ledger_id, &bucket.from, &bucket.to)?;
+        history.push(SourceFlowPoint {
+            key: bucket.key,
+            label: bucket.label,
+            from: bucket.from,
+            to: bucket.to,
+            inflow_minor: bucket_flow.income_minor,
+            outflow_minor: bucket_flow.expense_minor,
+            net_minor: bucket_flow.net_minor,
+            transaction_count: bucket_flow.transaction_count,
+        });
+    }
+    Ok(SourceFlowReport {
+        kind,
+        key: period.key,
+        label: period.label,
+        from: period.from,
+        to: period.to,
+        currency: flow.currency,
+        inflow_minor: flow.income_minor,
+        outflow_minor: flow.expense_minor,
+        net_minor: flow.net_minor,
+        transaction_count: flow.transaction_count,
+        accounts,
+        income_sources,
+        history,
+    })
 }
 
 /// Confirmed business expenses in a range, oldest first, plus the totals the
@@ -884,6 +1223,102 @@ mod tests {
         assert_eq!(series[0].month, "2026-11");
         assert_eq!(series[1].month, "2026-12");
         assert_eq!(series[1].net_minor, 9_855_000);
+    }
+
+    #[test]
+    fn source_flow_report_tracks_accounts_transfers_and_income_sources() {
+        let (db, ledger, account) = fixture();
+        let wallet = db
+            .create_account(ledger, NewAccount::new("MoMo", AccountType::Ewallet, "VND"))
+            .unwrap();
+        let out = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(account, -500_000)
+                    .occurred_date("2026-12-04")
+                    .status(Status::Confirmed),
+            )
+            .unwrap();
+        let inn = db
+            .create_transaction(
+                ledger,
+                NewTransaction::new(wallet.id, 500_000)
+                    .occurred_date("2026-12-04")
+                    .status(Status::Confirmed),
+            )
+            .unwrap();
+        db.link_transfer(out.id, inn.id, true).unwrap();
+
+        // Saturday 05/12/2026: week Mon 30/11 – Sun 06/12.
+        let week =
+            source_flow_report(db.conn(), ledger, FlowPeriodKind::Week, "2026-12-05", 2).unwrap();
+        assert_eq!(week.key, "week-2026-11-30");
+        assert_eq!(week.label, "Tuần 30/11 – 06/12/2026");
+        assert_eq!(week.from, "2026-11-30");
+        assert_eq!(week.to, "2026-12-06");
+        assert_eq!(week.inflow_minor, 10_000_000);
+        assert_eq!(week.outflow_minor, 200_000, "transfer is not an expense");
+        assert_eq!(week.net_minor, 9_800_000);
+        assert_eq!(week.transaction_count, 4);
+
+        let bank = week
+            .accounts
+            .iter()
+            .find(|row| row.account_id == account)
+            .unwrap();
+        assert_eq!(bank.opening_minor, 1_000_000);
+        assert_eq!(bank.inflow_minor, 10_000_000);
+        assert_eq!(bank.outflow_minor, 700_000, "expenses + internal transfer");
+        assert_eq!(bank.closing_minor, 10_300_000);
+        assert_eq!(bank.inflow_base_minor, 10_000_000);
+        assert_eq!(bank.outflow_base_minor, 700_000);
+        let momo = week
+            .accounts
+            .iter()
+            .find(|row| row.account_id == wallet.id)
+            .unwrap();
+        assert_eq!(momo.opening_minor, 0);
+        assert_eq!(momo.inflow_minor, 500_000);
+        assert_eq!(momo.outflow_minor, 0);
+        assert_eq!(momo.closing_minor, 500_000);
+
+        assert_eq!(week.income_sources.len(), 1, "{:?}", week.income_sources);
+        assert_eq!(week.income_sources[0].name, "Lương");
+        assert_eq!(week.income_sources[0].total_minor, 10_000_000);
+        assert_eq!(week.income_sources[0].transaction_count, 1);
+
+        assert_eq!(week.history.len(), 2);
+        assert_eq!(week.history[0].key, "week-2026-11-23");
+        assert_eq!(week.history[0].inflow_minor, 0);
+        assert_eq!(week.history[0].outflow_minor, 0);
+        assert_eq!(week.history[1].key, "week-2026-11-30");
+        assert_eq!(week.history[1].net_minor, 9_800_000);
+
+        let month =
+            source_flow_report(db.conn(), ledger, FlowPeriodKind::Month, "2026-12-15", 3).unwrap();
+        assert_eq!(month.key, "month-2026-12");
+        assert_eq!(month.from, "2026-12-01");
+        assert_eq!(month.to, "2026-12-31");
+        assert_eq!(month.inflow_minor, 10_000_000);
+        assert_eq!(month.outflow_minor, 145_000);
+        assert_eq!(month.net_minor, 9_855_000);
+        assert_eq!(month.history.len(), 3);
+        assert_eq!(
+            month
+                .history
+                .iter()
+                .map(|p| p.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["month-2026-10", "month-2026-11", "month-2026-12"]
+        );
+        assert_eq!(month.history[1].outflow_minor, 55_000);
+        let bank_month = month
+            .accounts
+            .iter()
+            .find(|row| row.account_id == account)
+            .unwrap();
+        assert_eq!(bank_month.opening_minor, 945_000);
+        assert_eq!(bank_month.closing_minor, 10_300_000);
     }
 
     #[test]

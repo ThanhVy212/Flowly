@@ -32,6 +32,7 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Dedup chéo nguồn (merge 1-1, ambiguous → flag) | Xong cho luồng email/SMS |
 | Chuẩn hóa merchant + luật phân loại tiếng Việt | Xong, luật mặc định |
 | Báo cáo: số dư, dòng tiền, top danh mục, theo tháng, lệch checkpoint + panel **Đối soát số dư** ở Tổng quan | Xong (kèm chi tiết: khoản chờ duyệt & nghi thiếu dòng sao kê) |
+| Nguồn tiền theo tuần/tháng + báo cáo cuối tuần thứ 7 | Xong trong màn **Báo cáo** (mục *Nguồn tiền theo tuần / tháng*): tiền vào/ra/ròng, số dư đầu–cuối kỳ và vào/ra của từng tài khoản, thu nhập theo danh mục, lịch sử các kỳ; chuyển khoản nội bộ chỉ đổi số dư tài khoản, không tính thu nhập/chi tiêu. **Thứ 7** hàng tuần app hiện banner nhắc xem báo cáo tuần (kèm nháy taskbar 1 lần/tuần) cho tới khi bấm *Đã xem*; trạng thái lưu trong `app_meta` của DB mã hoá, offline hoàn toàn |
 | Đa tiền tệ: hóa đơn/thẻ Visa USD, CNY → VND | Xong: nhập số ngoại tệ + tỷ giá, lưu snapshot; UI hiển thị **ngoại tệ + quy đổi VND**; báo cáo/tổng/CSV tính theo VND |
 | Tách chi tiêu cá nhân / doanh nghiệp + báo cáo kế toán CSV | Xong; có test và kiểm chứng qua CLI + UI |
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
@@ -196,7 +197,8 @@ Language options cũng không hiện mục OCR), nên mặc định engine dùng
 - Nguồn, hash, giấy phép và chi tiết an toàn: [`docs/ocr-pack.md`](docs/ocr-pack.md).
   Khi gói đang bật, mỗi ảnh được đọc bằng **cả** Tesseract (6 lượt tiền xử lý)
   và Windows OCR (5 lượt); app chọn kết quả có điểm chất lượng cao hơn (đối
-  chiếu tổng dòng hàng với tổng tiền), nên ảnh khó không bị kém đi khi cài gói:
+  chiếu tổng dòng hàng với tổng tiền, phạt tên/dòng hàng rác kiểu `MOTA CAFE`
+  hay ký tự lạ của Tesseract), nên ảnh khó không bị kém đi khi cài gói:
   ảnh Tesseract yếu tự quay về Windows OCR kèm cảnh báo, ảnh Tesseract tốt giữ
   dấu tiếng Việt. Khi Tesseract lỗi hoặc thiếu `vie`, app tự quay về Windows
   OCR kèm cảnh báo. Đọc ảnh có gói mất khoảng 5–7 giây/ảnh (Windows-only 1–2

@@ -4,13 +4,27 @@
     exportBusinessReport,
     getBusinessReport,
     getScopeOverview,
+    getSourceFlow,
     isTauri,
     pickSavePath
   } from '$lib/backend';
   import TxnDetails from '$lib/TxnDetails.svelte';
-  import { formatDual, formatMoney, todayIso } from '$lib/format';
-  import { message } from '$lib/state.svelte';
-  import type { BusinessReportDto, MonthlyScopePointDto, YearComparisonDto } from '$lib/types';
+  import {
+    accountTypeLabel,
+    formatDual,
+    formatMoney,
+    formatSigned,
+    todayIso
+  } from '$lib/format';
+  import { app, message } from '$lib/state.svelte';
+  import type {
+    BusinessReportDto,
+    FlowPeriodKind,
+    MonthlyScopePointDto,
+    SourceFlowPointDto,
+    SourceFlowReportDto,
+    YearComparisonDto
+  } from '$lib/types';
 
   interface MonthRow {
     month: string;
@@ -53,6 +67,13 @@
   let busy = $state(false);
   let notice = $state<string | null>(null);
   let markReported = $state(true);
+
+  let flowKind = $state<FlowPeriodKind>('week');
+  let flowAnchor = $state(todayIso());
+  let flow = $state<SourceFlowReportDto | null>(null);
+  let loadingFlow = $state(true);
+  let flowError = $state<string | null>(null);
+  let flowRequest = 0;
 
   const yearChoices = $derived(
     Array.from({ length: 6 }, (_, index) => currentYear - index)
@@ -156,6 +177,70 @@
     }
   }
 
+  function parseIsoDay(value: string): Date {
+    const [yearPart, monthPart, dayPart] = value.split('-').map(Number);
+    return new Date(yearPart, (monthPart || 1) - 1, dayPart || 1);
+  }
+
+  function isoDay(date: Date): string {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }
+
+  function formatDayLabel(value: string): string {
+    const [yearPart, monthPart, dayPart] = value.split('-');
+    return `${dayPart}/${monthPart}/${yearPart}`;
+  }
+
+  async function loadFlow() {
+    const request = ++flowRequest;
+    loadingFlow = true;
+    flowError = null;
+    try {
+      const next = await getSourceFlow(flowKind, flowAnchor, flowKind === 'week' ? 8 : 12);
+      if (request !== flowRequest) return;
+      flow = next;
+    } catch (err) {
+      if (request !== flowRequest) return;
+      flow = null;
+      flowError = message(err);
+    } finally {
+      if (request === flowRequest) loadingFlow = false;
+    }
+  }
+
+  function chooseFlowKind(next: FlowPeriodKind) {
+    if (flowKind === next) return;
+    flowKind = next;
+    loadFlow();
+  }
+
+  function shiftFlow(step: -1 | 1) {
+    const date = parseIsoDay(flowAnchor);
+    if (flowKind === 'week') {
+      date.setDate(date.getDate() + step * 7);
+    } else {
+      date.setDate(1);
+      date.setMonth(date.getMonth() + step);
+    }
+    flowAnchor = isoDay(date);
+    loadFlow();
+  }
+
+  function jumpFlowToToday() {
+    flowAnchor = todayIso();
+    loadFlow();
+  }
+
+  function pickFlowPeriod(point: SourceFlowPointDto) {
+    flowAnchor = point.from;
+    loadFlow();
+  }
+
+  async function acknowledgeWeekReport() {
+    await app.acknowledgeReminder();
+    await app.refreshReminder();
+  }
+
   function pickYear(next: string) {
     year = Number(next);
     loadYear();
@@ -182,6 +267,7 @@
   });
 
   onMount(() => {
+    loadFlow();
     loadYear();
     loadBusiness();
   });
@@ -190,6 +276,226 @@
 {#if notice}
   <div class="banner success">{notice}</div>
 {/if}
+
+<section class="panel" id="nguon-tien">
+  <div class="row-flex" style="justify-content:space-between">
+    <div>
+      <h2>Nguồn tiền theo tuần / tháng</h2>
+      <div class="sub">
+        Tiền vào, tiền ra và số dư từng tài khoản trong kỳ. Chuyển khoản nội bộ đổi số dư
+        tài khoản nhưng không tính là thu nhập hay chi tiêu.
+      </div>
+    </div>
+    <div class="report-toolbar" style="margin-bottom:0">
+      <div class="segmented">
+        <button
+          class:active={flowKind === 'week'}
+          onclick={() => chooseFlowKind('week')}
+          aria-pressed={flowKind === 'week'}
+        >
+          Tuần
+        </button>
+        <button
+          class:active={flowKind === 'month'}
+          onclick={() => chooseFlowKind('month')}
+          aria-pressed={flowKind === 'month'}
+        >
+          Tháng
+        </button>
+      </div>
+      <div class="field" style="min-width:150px">
+        <label for="flow-anchor">Ngày trong kỳ</label>
+        <input
+          id="flow-anchor"
+          type="date"
+          value={flowAnchor}
+          onchange={(event) => {
+            flowAnchor = event.currentTarget.value || todayIso();
+            loadFlow();
+          }}
+        />
+      </div>
+      <button class="btn secondary" onclick={() => shiftFlow(-1)} aria-label="Kỳ trước">‹</button>
+      <button class="btn secondary" onclick={jumpFlowToToday}>Hôm nay</button>
+      <button class="btn secondary" onclick={() => shiftFlow(1)} aria-label="Kỳ sau">›</button>
+    </div>
+  </div>
+
+  {#if app.reminder?.pending && flow?.kind === 'week' && flow.key === app.reminder.weekKey}
+    <div
+      class="row-flex"
+      style="justify-content:space-between;margin-bottom:14px;gap:12px"
+    >
+      <div class="sub" style="margin:0">
+        Báo cáo cuối tuần này chưa được đánh dấu đã xem.
+      </div>
+      <button class="btn secondary" onclick={acknowledgeWeekReport}>Đã xem báo cáo</button>
+    </div>
+  {/if}
+
+  {#if loadingFlow}
+    <div class="empty">Đang tải…</div>
+  {:else if flowError}
+    <div class="error-text">{flowError}</div>
+    <div class="empty">Không tải được báo cáo nguồn tiền.</div>
+  {:else if !flow}
+    <div class="empty">Chưa có dữ liệu nguồn tiền.</div>
+  {:else}
+    <div class="row-flex" style="justify-content:space-between;margin-bottom:12px">
+      <div>
+        <strong>{flow.label}</strong>
+        <span class="muted"> · {formatDayLabel(flow.from)} → {formatDayLabel(flow.to)}</span>
+      </div>
+      <span class="chip">Chưa duyệt / đã xoá / gộp không tính</span>
+    </div>
+
+    <div class="stat-row" style="margin-bottom:16px">
+      <div class="stat">
+        <div class="label">Tiền vào</div>
+        <div class="value pos">{formatMoney(flow.inflowMinor, flow.currency)}</div>
+        <div class="note">Không tính chuyển khoản nội bộ</div>
+      </div>
+      <div class="stat">
+        <div class="label">Tiền ra</div>
+        <div class="value neg">{formatMoney(flow.outflowMinor, flow.currency)}</div>
+        <div class="note">Không tính chuyển khoản nội bộ</div>
+      </div>
+      <div class="stat">
+        <div class="label">Ròng</div>
+        <div class="value" class:neg={flow.netMinor < 0} class:pos={flow.netMinor > 0}>
+          {formatSigned(flow.netMinor, flow.currency)}
+        </div>
+        <div class="note">Vào trừ ra trong kỳ</div>
+      </div>
+      <div class="stat">
+        <div class="label">Giao dịch</div>
+        <div class="value">{flow.transactionCount}</div>
+        <div class="note">Đã duyệt, không gồm chuyển nội bộ</div>
+      </div>
+    </div>
+
+    <h3>Theo tài khoản</h3>
+    {#if flow.accounts.length === 0}
+      <div class="empty">Chưa có tài khoản nào đang dùng.</div>
+    {:else}
+      <table>
+        <thead>
+          <tr>
+            <th>Tài khoản</th>
+            <th class="num">Đầu kỳ</th>
+            <th class="num">Vào</th>
+            <th class="num">Ra</th>
+            <th class="num">Ròng</th>
+            <th class="num">Cuối kỳ</th>
+            <th class="num">Giao dịch</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each flow.accounts as account (account.accountId)}
+            <tr>
+              <td>
+                <strong>{account.name}</strong>
+                <span class="muted">
+                  · {accountTypeLabel(account.accountType)} · {account.currency}
+                </span>
+                {#if account.currency !== flow.currency}
+                  <div class="sub" style="margin:2px 0 0">
+                    Quy đổi: vào {formatMoney(account.inflowBaseMinor, flow.currency)} · ra
+                    {formatMoney(account.outflowBaseMinor, flow.currency)}
+                  </div>
+                {/if}
+              </td>
+              <td class="num">{formatMoney(account.openingMinor, account.currency)}</td>
+              <td class="num pos">{formatMoney(account.inflowMinor, account.currency)}</td>
+              <td class="num neg">
+                {formatSigned(-account.outflowMinor, account.currency)}
+              </td>
+              <td
+                class="num"
+                class:neg={account.netMinor < 0}
+                class:pos={account.netMinor > 0}
+              >
+                {formatSigned(account.netMinor, account.currency)}
+              </td>
+              <td class="num">
+                <strong>{formatMoney(account.closingMinor, account.currency)}</strong>
+              </td>
+              <td class="num">{account.transactionCount}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+
+    <h3>Thu nhập theo nguồn</h3>
+    {#if flow.incomeSources.length === 0}
+      <div class="empty">Không có khoản thu nhập nào trong kỳ.</div>
+    {:else}
+      <table>
+        <thead>
+          <tr>
+            <th>Nguồn thu</th>
+            <th class="num">Giao dịch</th>
+            <th class="num">Tổng</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each flow.incomeSources as source (source.categoryId ?? 'none')}
+            <tr>
+              <td><strong>{source.name}</strong></td>
+              <td class="num">{source.transactionCount}</td>
+              <td class="num pos">{formatMoney(source.totalMinor, flow.currency)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+
+    <h3>Lịch sử các kỳ</h3>
+    {#if flow.history.length === 0}
+      <div class="empty">Chưa có lịch sử kỳ trước.</div>
+    {:else}
+      <table>
+        <thead>
+          <tr>
+            <th>Kỳ</th>
+            <th class="num">Tiền vào</th>
+            <th class="num">Tiền ra</th>
+            <th class="num">Ròng</th>
+            <th class="num">Giao dịch</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each flow.history as point (point.key)}
+            <tr class:flow-current={point.key === flow.key}>
+              <td><strong>{point.label}</strong></td>
+              <td class="num pos">{formatMoney(point.inflowMinor, flow.currency)}</td>
+              <td class="num neg">{formatMoney(point.outflowMinor, flow.currency)}</td>
+              <td
+                class="num"
+                class:neg={point.netMinor < 0}
+                class:pos={point.netMinor > 0}
+              >
+                {formatSigned(point.netMinor, flow.currency)}
+              </td>
+              <td class="num">{point.transactionCount}</td>
+              <td>
+                {#if point.key !== flow.key}
+                  <button class="btn secondary" onclick={() => pickFlowPeriod(point)}>
+                    Xem
+                  </button>
+                {:else}
+                  <span class="badge confirmed">Đang xem</span>
+                {/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  {/if}
+</section>
 
 <section class="panel">
   <div class="row-flex" style="justify-content:space-between">
@@ -445,3 +751,16 @@
 {#if !isTauri}
   <p class="muted" style="font-size:12px">Dữ liệu trên là mẫu để xem bố cục báo cáo.</p>
 {/if}
+
+<style>
+  h3 {
+    margin: 22px 0 8px;
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--ink);
+  }
+
+  tr.flow-current {
+    background: var(--brand-soft);
+  }
+</style>

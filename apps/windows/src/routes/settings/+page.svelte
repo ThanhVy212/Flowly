@@ -245,7 +245,8 @@
     padding: 10px 12px;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
-    background: var(--surface-2, #f6f7f6);
+    background: var(--panel-2);
+    color: var(--ink);
     font-size: 12.5px;
   }
   .progress-label {

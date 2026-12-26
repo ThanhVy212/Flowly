@@ -1,5 +1,10 @@
-import { getStatus, isTauri } from './backend';
-import type { StatusDto } from './types';
+import {
+  ackWeeklyReport,
+  getStatus,
+  getWeeklyReportReminder,
+  isTauri
+} from './backend';
+import type { StatusDto, WeeklyReportReminderDto } from './types';
 
 function message(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -13,6 +18,30 @@ class AppState {
   /** True when the UI runs in a normal browser, without the Tauri backend. */
   preview = !isTauri;
   statusRequest = 0;
+  /** Latest Saturday weekly report state; drives the in-app reminder banner. */
+  reminder = $state<WeeklyReportReminderDto | null>(null);
+  reminderRequest = 0;
+
+  async refreshReminder(today?: string): Promise<void> {
+    const request = ++this.reminderRequest;
+    try {
+      const reminder = await getWeeklyReportReminder(today);
+      if (request !== this.reminderRequest) return;
+      this.reminder = reminder;
+    } catch {
+      // The reminder must never block the app or overwrite a DB error.
+    }
+  }
+
+  async acknowledgeReminder(today?: string): Promise<void> {
+    try {
+      const reminder = await ackWeeklyReport(today);
+      this.reminderRequest += 1;
+      this.reminder = reminder;
+    } catch (error) {
+      this.error = message(error);
+    }
+  }
 
   async refreshStatus(): Promise<void> {
     const request = ++this.statusRequest;

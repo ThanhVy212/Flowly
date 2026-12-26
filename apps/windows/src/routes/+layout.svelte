@@ -4,6 +4,7 @@
   import { page } from '$app/state';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { isTauri } from '$lib/backend';
+  import { formatMoney } from '$lib/format';
   import { app } from '$lib/state.svelte';
 
   let { children } = $props();
@@ -101,9 +102,33 @@
     }
   }
 
+  let flashedWeekKey = '';
+  $effect(() => {
+    const reminder = app.reminder;
+    if (!isTauri || !reminder?.pending) return;
+    if (flashedWeekKey === reminder.weekKey) return;
+    flashedWeekKey = reminder.weekKey;
+    // Flash the taskbar button once per weekly report as the offline desktop
+    // alert; the banner below stays visible until the user acknowledges it.
+    import('@tauri-apps/api/window')
+      .then(({ UserAttentionType }) =>
+        getCurrentWindow().requestUserAttention(UserAttentionType.Critical)
+      )
+      .catch(() => {});
+  });
+
   onMount(() => {
     app.refreshStatus();
+    app.refreshReminder();
     applyTheme(themePref);
+
+    // Re-check periodically and when the window becomes visible so a report
+    // due at Saturday midnight appears even if the app stays open all week.
+    const reminderTimer = setInterval(() => app.refreshReminder(), 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') app.refreshReminder();
+    };
+    document.addEventListener('visibilitychange', onVisible);
 
     const media = matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
@@ -120,6 +145,8 @@
       })
       .catch(() => {});
     return () => {
+      clearInterval(reminderTimer);
+      document.removeEventListener('visibilitychange', onVisible);
       media.removeEventListener('change', onChange);
       window.removeEventListener('resize', syncMaximized);
       unlistenResized?.();
@@ -273,6 +300,30 @@
       </div>
     {/if}
 
+    {#if app.reminder?.pending}
+      <div class="banner weekly-reminder" role="status" aria-live="polite">
+        <div class="weekly-text">
+          <strong>Báo cáo cuối tuần đã sẵn sàng</strong>
+          {app.reminder.weekLabel} · thứ 7 {app.reminder.reportDate.slice(8)}/{app.reminder.reportDate.slice(5, 7)}
+          <div class="weekly-numbers">
+            Tiền vào {formatMoney(app.reminder.inflowMinor, app.reminder.currency)} · Tiền ra
+            {formatMoney(app.reminder.outflowMinor, app.reminder.currency)} · Ròng
+            {formatMoney(app.reminder.netMinor, app.reminder.currency)}
+          </div>
+        </div>
+        <div class="weekly-actions">
+          <a class="btn weekly-btn" href="/report#nguon-tien" data-sveltekit-preload-data="off">Xem báo cáo</a>
+          <button
+            class="btn secondary weekly-btn"
+            type="button"
+            onclick={() => app.acknowledgeReminder()}
+          >
+            Đã xem
+          </button>
+        </div>
+      </div>
+    {/if}
+
     {#if app.error}
       <div class="banner error">{app.error}</div>
     {/if}
@@ -280,3 +331,39 @@
     {@render children()}
   </main>
 </div>
+
+<style>
+  .weekly-reminder {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 16px;
+    flex-wrap: wrap;
+    background: var(--brand-soft);
+    color: var(--ink);
+    border-color: color-mix(in srgb, var(--brand) 35%, transparent);
+  }
+  .weekly-text {
+    min-width: 220px;
+  }
+  .weekly-text strong {
+    display: block;
+    color: var(--brand-strong);
+    margin-bottom: 2px;
+  }
+  .weekly-numbers {
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .weekly-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .weekly-btn {
+    height: 28px;
+    padding: 0 12px;
+    font-size: 12.5px;
+  }
+</style>

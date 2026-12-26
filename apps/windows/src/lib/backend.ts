@@ -9,6 +9,7 @@ import type {
   BusinessReportDto,
   CategoryDto,
   CheckpointDriftDto,
+  FlowPeriodKind,
   FxRateDto,
   ImportPreviewDto,
   ImportReportDto,
@@ -19,10 +20,12 @@ import type {
   NotificationBatchItemDto,
   ParsedNotificationDto,
   ReceiptFieldsDto,
+  SourceFlowReportDto,
   StatusDto,
   SummaryDto,
   TransactionDetails,
   TxnDto,
+  WeeklyReportReminderDto,
   YearComparisonDto
 } from './types';
 
@@ -167,6 +170,25 @@ export async function setTransactionScope(
 export async function getScopeOverview(year: number): Promise<YearComparisonDto> {
   if (!isTauri) return demo.demoScopeOverview(year);
   return call<YearComparisonDto>('scope_overview', { year });
+}
+
+export async function getSourceFlow(
+  period: FlowPeriodKind,
+  anchor: string,
+  history = 8
+): Promise<SourceFlowReportDto> {
+  if (!isTauri) return demo.demoSourceFlow(period, anchor, history);
+  return call<SourceFlowReportDto>('source_flow', { period, anchor, history });
+}
+
+export async function getWeeklyReportReminder(today?: string): Promise<WeeklyReportReminderDto> {
+  if (!isTauri) return demo.demoWeeklyReportReminder(today);
+  return call<WeeklyReportReminderDto>('weekly_report_reminder', { today: today ?? null });
+}
+
+export async function ackWeeklyReport(today?: string): Promise<WeeklyReportReminderDto> {
+  if (!isTauri) return demo.demoAckWeeklyReport(today);
+  return call<WeeklyReportReminderDto>('ack_weekly_report', { today: today ?? null });
 }
 
 export async function getBusinessReport(month: string): Promise<BusinessReportDto> {

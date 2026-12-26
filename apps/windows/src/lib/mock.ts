@@ -4,9 +4,13 @@ import type {
   BusinessReportDto,
   CategoryDto,
   CheckpointDriftDto,
+  FlowPeriodKind,
+  SourceFlowReportDto,
+  SourceFlowPointDto,
   StatusDto,
   SummaryDto,
   TxnDto,
+  WeeklyReportReminderDto,
   YearComparisonDto
 } from './types';
 
@@ -387,4 +391,194 @@ export function demoLatestFxRate(base: string): { rateNum: number; rateDen: numb
     : base === 'CNY'
       ? { rateNum: 3_512, rateDen: 1 }
       : null;
+}
+
+// ---------------------------------------------------------------------------
+// Demo "nguồn tiền" weekly/monthly report and Saturday reminder (browser preview)
+// ---------------------------------------------------------------------------
+
+let demoAckedWeekKey: string | null = null;
+
+function localIso(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function parseLocalIso(value: string): Date {
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(year, (month || 1) - 1, day || 1);
+}
+
+function addDays(date: Date, days: number): Date {
+  const next = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+function shortDmy(date: Date): string {
+  return `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function shortDmyYear(date: Date): string {
+  return `${shortDmy(date)}/${date.getFullYear()}`;
+}
+
+function mondayOf(date: Date): Date {
+  const offset = (date.getDay() + 6) % 7;
+  return addDays(date, -offset);
+}
+
+interface DemoPeriod {
+  key: string;
+  label: string;
+  from: string;
+  to: string;
+}
+
+function demoPeriod(kind: FlowPeriodKind, anchor: Date): DemoPeriod {
+  if (kind === 'week') {
+    const start = mondayOf(anchor);
+    const end = addDays(start, 6);
+    return {
+      key: `week-${localIso(start)}`,
+      label: `Tuần ${shortDmy(start)} – ${shortDmyYear(end)}`,
+      from: localIso(start),
+      to: localIso(end)
+    };
+  }
+  const start = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+  const end = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0);
+  return {
+    key: `month-${localIso(start).slice(0, 7)}`,
+    label: `Tháng ${String(start.getMonth() + 1).padStart(2, '0')}/${start.getFullYear()}`,
+    from: localIso(start),
+    to: localIso(end)
+  };
+}
+
+function shiftDemoAnchor(kind: FlowPeriodKind, anchor: Date, periodsBack: number): Date {
+  if (kind === 'week') return addDays(anchor, -7 * periodsBack);
+  return new Date(anchor.getFullYear(), anchor.getMonth() - periodsBack, 1);
+}
+
+function demoHistoryPoint(kind: FlowPeriodKind, anchor: Date, periodsBack: number): SourceFlowPointDto {
+  const period = demoPeriod(kind, shiftDemoAnchor(kind, anchor, periodsBack));
+  const variation = periodsBack === 0 ? 1 : 0.72 + ((periodsBack * 37) % 23) / 100;
+  const inflow = periodsBack === 0 ? 10_000_000 : Math.round(10_000_000 * variation);
+  const outflow = periodsBack === 0 ? 1_345_000 : Math.round(1_345_000 * (0.65 + ((periodsBack * 19) % 17) / 25));
+  return {
+    key: period.key,
+    label: period.label,
+    from: period.from,
+    to: period.to,
+    inflowMinor: inflow,
+    outflowMinor: outflow,
+    netMinor: inflow - outflow,
+    transactionCount: periodsBack === 0 ? 5 : 3
+  };
+}
+
+export function demoSourceFlow(
+  kind: FlowPeriodKind,
+  anchorIso: string,
+  history = 8
+): SourceFlowReportDto {
+  const anchor = parseLocalIso(anchorIso || todayIso());
+  const period = demoPeriod(kind, anchor);
+  const count = Math.max(0, Math.min(60, history));
+  const historyPoints: SourceFlowPointDto[] = [];
+  for (let back = count - 1; back >= 0; back -= 1) {
+    historyPoints.push(demoHistoryPoint(kind, anchor, back));
+  }
+  const selected = historyPoints[historyPoints.length - 1] ?? demoHistoryPoint(kind, anchor, 0);
+  return {
+    kind,
+    key: period.key,
+    label: period.label,
+    from: period.from,
+    to: period.to,
+    currency: 'VND',
+    inflowMinor: selected.inflowMinor,
+    outflowMinor: selected.outflowMinor,
+    netMinor: selected.netMinor,
+    transactionCount: selected.transactionCount,
+    accounts: [
+      {
+        accountId: 'demo-mb',
+        name: 'MB Bank',
+        accountType: 'bank',
+        currency: 'VND',
+        openingMinor: 1_500_000,
+        inflowMinor: 10_000_000,
+        outflowMinor: 1_700_000,
+        netMinor: 8_300_000,
+        closingMinor: 9_800_000,
+        inflowBaseMinor: 10_000_000,
+        outflowBaseMinor: 1_700_000,
+        netBaseMinor: 8_300_000,
+        transactionCount: 4
+      },
+      {
+        accountId: 'demo-momo',
+        name: 'MoMo',
+        accountType: 'ewallet',
+        currency: 'VND',
+        openingMinor: 0,
+        inflowMinor: 500_000,
+        outflowMinor: 145_000,
+        netMinor: 355_000,
+        closingMinor: 355_000,
+        inflowBaseMinor: 500_000,
+        outflowBaseMinor: 145_000,
+        netBaseMinor: 355_000,
+        transactionCount: 2
+      }
+    ],
+    incomeSources: [
+      {
+        categoryId: 'cat-salary',
+        name: 'Lương',
+        totalMinor: 9_500_000,
+        transactionCount: 1
+      },
+      {
+        categoryId: 'cat-other-income',
+        name: 'Thu nhập khác',
+        totalMinor: 500_000,
+        transactionCount: 1
+      }
+    ],
+    history: historyPoints
+  };
+}
+
+export function demoWeeklyReportReminder(today?: string): WeeklyReportReminderDto {
+  const current = parseLocalIso(today || todayIso());
+  const daysSinceSaturday = (current.getDay() + 1) % 7;
+  const saturday = addDays(current, -daysSinceSaturday);
+  const monday = addDays(saturday, -5);
+  const sunday = addDays(saturday, 1);
+  const weekKey = `week-${localIso(monday)}`;
+  const pending = demoAckedWeekKey !== weekKey;
+  return {
+    weekKey,
+    weekLabel: `Tuần ${shortDmy(monday)} – ${shortDmyYear(sunday)}`,
+    weekFrom: localIso(monday),
+    weekTo: localIso(sunday),
+    reportDate: localIso(saturday),
+    today: localIso(current),
+    isSaturday: daysSinceSaturday === 0,
+    pending,
+    acknowledged: !pending,
+    currency: 'VND',
+    inflowMinor: 10_000_000,
+    outflowMinor: 1_345_000,
+    netMinor: 8_655_000,
+    transactionCount: 5
+  };
+}
+
+export function demoAckWeeklyReport(today?: string): WeeklyReportReminderDto {
+  const reminder = demoWeeklyReportReminder(today);
+  demoAckedWeekKey = reminder.weekKey;
+  return demoWeeklyReportReminder(today);
 }

@@ -194,6 +194,75 @@ export interface BusinessReportDto {
   reportedCount: number;
 }
 
+export type FlowPeriodKind = 'week' | 'month';
+
+export interface SourceAccountFlowDto {
+  accountId: string;
+  name: string;
+  accountType: string;
+  currency: string;
+  openingMinor: number;
+  inflowMinor: number;
+  outflowMinor: number;
+  netMinor: number;
+  closingMinor: number;
+  inflowBaseMinor: number;
+  outflowBaseMinor: number;
+  netBaseMinor: number;
+  transactionCount: number;
+}
+
+export interface IncomeSourceDto {
+  categoryId: string | null;
+  name: string;
+  totalMinor: number;
+  transactionCount: number;
+}
+
+export interface SourceFlowPointDto {
+  key: string;
+  label: string;
+  from: string;
+  to: string;
+  inflowMinor: number;
+  outflowMinor: number;
+  netMinor: number;
+  transactionCount: number;
+}
+
+export interface SourceFlowReportDto {
+  kind: FlowPeriodKind;
+  key: string;
+  label: string;
+  from: string;
+  to: string;
+  currency: string;
+  inflowMinor: number;
+  outflowMinor: number;
+  netMinor: number;
+  transactionCount: number;
+  accounts: SourceAccountFlowDto[];
+  incomeSources: IncomeSourceDto[];
+  history: SourceFlowPointDto[];
+}
+
+export interface WeeklyReportReminderDto {
+  weekKey: string;
+  weekLabel: string;
+  weekFrom: string;
+  weekTo: string;
+  reportDate: string;
+  today: string;
+  isSaturday: boolean;
+  pending: boolean;
+  acknowledged: boolean;
+  currency: string;
+  inflowMinor: number;
+  outflowMinor: number;
+  netMinor: number;
+  transactionCount: number;
+}
+
 export interface SummaryDto {
   accounts: AccountDto[];
   totals: TotalsDto[];

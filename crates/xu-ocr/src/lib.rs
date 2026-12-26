@@ -494,7 +494,118 @@ fn seller_quality(seller: &str) -> i32 {
                 && word.chars().any(|ch| ch.is_ascii_alphabetic())
         })
         .count() as i32;
-    score - suspicious * 6 - mixed_tokens * 25
+    score
+        - suspicious * 6
+        - mixed_tokens * 25
+        - name_gibberish_penalty(seller).min(80)
+}
+
+/// Heuristic penalty for OCR gibberish in a parsed seller/item name.
+///
+/// Tesseract can return long strings of nonsense on a blurry thermal photo
+/// (e.g. `Gold Kiwi ; Green Tea (Tra Kiwi) of eewawteteditsnsnn aman` or
+/// `hatde fanaa spon nn nnn en fawn wenn nae Tra sữa vi | phúc bồn từ 1 30.`)
+/// while still reading the total row correctly. Without a penalty those names
+/// look "richer" because they contain more letters than a clean Windows OCR
+/// name, so the bad Tesseract parse could win. Normal Vietnamese/English
+/// product names (including `Highlands`, `Starbucks`, `Trà sữa trân châu`,
+/// `Cà phê sữa đá`) score zero here.
+fn name_gibberish_penalty(name: &str) -> i32 {
+    let mut penalty = 0;
+    let stray = name
+        .chars()
+        .filter(|ch| matches!(ch, '|' | ';' | '"' | '~' | '^' | '`' | '\\' | '¦'))
+        .count() as i32;
+    penalty += stray * 3;
+    let plus = name.chars().filter(|ch| *ch == '+').count() as i32;
+    penalty += plus * 2;
+
+    let folded = fold(name);
+    let tokens: Vec<&str> = folded
+        .split(|ch: char| !ch.is_alphabetic())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let letters: usize = tokens.iter().map(|token| token.chars().count()).sum();
+    if letters == 0 {
+        return penalty.min(96);
+    }
+    let mut vowels_total = 0usize;
+    for token in &tokens {
+        let chars: Vec<char> = token.chars().collect();
+        let vowels = chars
+            .iter()
+            .filter(|ch| matches!(**ch, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y'))
+            .count();
+        vowels_total += vowels;
+        if chars.len() >= 2 && vowels == 0 {
+            // `nn`, `nnn`, `tsnsnn`: no Vietnamese or English product word is
+            // written without a vowel (`KFC`/`XL` only cost a few points).
+            penalty += 4;
+        }
+        if chars.len() >= 12 {
+            penalty += 4;
+        }
+        // Long consonant runs (`tsnsnn`, `khkng`) and triple repeated
+        // letters (`nnn`, `aaa`) are not product words.
+        let mut cons_run = 0usize;
+        let mut repeat_run = 0usize;
+        let mut prev = '\0';
+        let flush_cons = |run: usize, penalty: &mut i32| {
+            if run >= 4 {
+                *penalty += if run >= 5 { 6 } else { 4 };
+            }
+        };
+        for &ch in &chars {
+            let vowel = matches!(ch, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y');
+            if vowel {
+                flush_cons(cons_run, &mut penalty);
+                cons_run = 0;
+            } else {
+                cons_run += 1;
+            }
+            if ch == prev {
+                repeat_run += 1;
+            } else {
+                repeat_run = 1;
+            }
+            if repeat_run == 3 {
+                penalty += 3;
+            }
+            prev = ch;
+        }
+        flush_cons(cons_run, &mut penalty);
+    }
+
+    // A product name with too many fragments is usually an item row merged
+    // with the next OCR line.
+    if tokens.len() > 10 {
+        penalty += 4;
+    }
+    if tokens.len() > 14 {
+        penalty += 6;
+    }
+    if letters > 48 {
+        penalty += 4;
+    }
+    if letters > 70 {
+        penalty += 6;
+    }
+    // One size/pack number is normal (`Combo 2`, `size L`), two or more
+    // numeric fragments inside a product name usually mean a swallowed row.
+    let numeric_tokens = name
+        .split_whitespace()
+        .filter(|word| {
+            let core = word.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+            core.chars().any(|ch| ch.is_ascii_digit())
+        })
+        .count();
+    if numeric_tokens >= 2 {
+        penalty += 6;
+    }
+    if letters >= 12 && vowels_total * 5 < letters {
+        penalty += 5;
+    }
+    penalty.min(96)
 }
 
 fn invoice_quality(token: &str) -> i32 {
@@ -567,7 +678,7 @@ fn items_quality(items: &[ReceiptItem]) -> i32 {
             if letters < 3 {
                 score -= 25;
             }
-            score
+            score - name_gibberish_penalty(&item.name).min(80)
         })
         .sum()
 }
@@ -4369,6 +4480,109 @@ Cam 0b Qu' khach. Hp,o gap"#;
                 .any(|warning| warning.contains("chưa đọc trực tiếp")),
             "total is printed directly: {:?}",
             fields.warnings
+        );
+    }
+
+    #[test]
+    fn gibberish_names_are_penalized_but_clean_vietnamese_names_are_not() {
+        for clean in [
+            "Gold Kiwi Green Tea (Tra Kiwi)",
+            "Trà sữa vị",
+            "Hạt dẻ Trà vị",
+            "Highlands Coffee",
+            "Starbucks Latte",
+            "Cà phê sữa đá",
+            "Trà sữa trân châu đường đen",
+            "Bánh mì thịt nướng",
+            "Cơm gà xối mỡ",
+            "Combo 1",
+        ] {
+            assert_eq!(name_gibberish_penalty(clean), 0, "{clean}");
+        }
+        for junk in [
+            "Gold Kiwi ; Green Tea (Tra Kiwi) of eewawteteditsnsnn aman",
+            "hatde fanaa spon nn nnn en fawn wenn nae Tra sữa vi phúc bồn từ 30. \"ah",
+        ] {
+            let penalty = name_gibberish_penalty(junk);
+            assert!(penalty >= 12, "{junk}: {penalty}");
+        }
+    }
+
+    #[test]
+    fn prefers_clean_windows_parse_over_tesseract_with_gibberish_items() {
+        // Regression for the installed-pack screenshots on `MOTA CAFE`: the
+        // Tesseract parse had the right seller/date/total and three rows with
+        // the right amounts, but the product names were OCR gibberish. It must
+        // not beat the clean Windows OCR parse on a tie in parsed fields.
+        let tesseract_text = r#"MOTA CAFE
+272 HÀ HUY TẬP - TP. HA TĨNH
+0911586768
+HOA DON BAN HANG
+Ngay 17/11/18 Sổ: 111800005
+Gold Kiwi ; Green Tea (Tra Kiwi) of eewawteteditsnsnn aman 1 35.000 35.000
+Tra sta vi + 1 30.000 30.000
+hatde fanaa spon nn nnn en fawn wenn nae Tra sữa vi | phúc bồn từ 1 30. "ah 1 30.000 30.000
+Tiền hàng: 95.000
+Giảm 10%: 10.000
+Tổng: 85.000
+"#;
+        let mut tesseract = parse_receipt_text(tesseract_text);
+        tesseract.engine_language = Some("vi-VN (Tesseract)".into());
+        assert_eq!(tesseract.seller.as_deref(), Some("MOTA CAFE"), "{tesseract:?}");
+        assert_eq!(tesseract.total_minor, Some(85_000), "{tesseract:?}");
+        assert_eq!(tesseract.discount_minor, Some(10_000), "{tesseract:?}");
+        assert_eq!(tesseract.items.len(), 3, "{:?}", tesseract.items);
+        assert_eq!(items_total_is_consistent(&tesseract), Some(true));
+
+        let windows_text = r#"MOTA CAFE
+272 HA HUY TAp - TP. HA TiNH
+0911586768
+HOA DON BAN HANG
+Ngay 17/11/18 s6: 111800005
+BAN 02
+Thu ngan: Administrator
+Mot hang SL Gia T
+Got-a-kiwi
+Green Tea 1 35.000
+3S.ooo
+(Tra Kiwi)
+Fra vi 1 30.000 30.000
+hot de
+Tra vi 1 30.000 30.000
+Tian 95.000
+Giam 10%: 10.000
+Tdng: 85.000
+"#;
+        let mut windows = parse_receipt_text(windows_text);
+        windows.engine_language = Some("en-US".into());
+        assert_eq!(windows.total_minor, Some(85_000), "{windows:?}");
+        assert_eq!(windows.discount_minor, Some(10_000), "{windows:?}");
+        assert_eq!(windows.items.len(), 3, "{:?}", windows.items);
+        assert_eq!(items_total_is_consistent(&windows), Some(true));
+        assert!(
+            receipt_quality(&windows) > receipt_quality(&tesseract),
+            "windows={} tesseract={} windows_items={:?} tesseract_items={:?}",
+            receipt_quality(&windows),
+            receipt_quality(&tesseract),
+            windows.items,
+            tesseract.items
+        );
+
+        let chosen = prefer_receipt(tesseract, windows);
+        assert_eq!(chosen.engine_language.as_deref(), Some("en-US"));
+        assert_eq!(chosen.total_minor, Some(85_000));
+        assert_eq!(chosen.discount_minor, Some(10_000));
+        assert_eq!(chosen.items.len(), 3, "{:?}", chosen.items);
+        assert_eq!(chosen.items[0].name, "Got-a-kiwi Green Tea (Tra Kiwi)");
+        assert_eq!(chosen.items[1].name, "Fra vi");
+        assert!(chosen.items[2].name.contains("Tra vi"), "{:?}", chosen.items[2]);
+        assert!(
+            chosen
+                .warnings
+                .first()
+                .is_some_and(|warning| warning.contains("đã dùng Windows OCR")),
+            "{:?}",
+            chosen.warnings
         );
     }
 

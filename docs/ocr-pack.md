@@ -19,7 +19,8 @@ Khi Tesseract đang bật và có `vie` (`--list-langs`), mỗi ảnh được �
 **cả hai engine**: Tesseract (6 lượt tiền xử lý/PSM khác nhau) và Windows OCR
 (5 lượt tiền xử lý). Kết quả từng engine được gộp trường theo độ tin cậy, rồi
 app chọn kết quả có điểm chất lượng cao hơn (số trường đọc được, chất lượng
-dòng hàng, đối chiếu tổng dòng hàng với tổng tiền). Nhờ vậy **cài gói không
+dòng hàng, đối chiếu tổng dòng hàng với tổng tiền, phạt tên/dòng hàng rác của
+Tesseract). Nhờ vậy **cài gói không
 làm giảm chất lượng ảnh khó**: Tesseract thắng khi hoà/hơn điểm (giữ dấu tiếng
 Việt); ảnh mà Tesseract đọc kém hơn Windows OCR sẽ quay về Windows OCR kèm
 cảnh báo trong kết quả. Nếu Tesseract lỗi giữa chừng, app dùng Windows OCR và

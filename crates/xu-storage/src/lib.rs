@@ -11,7 +11,7 @@ mod migrations;
 mod repo;
 mod seed;
 
-pub use db::{Db, KEY_HEX_LEN, generate_key_hex};
+pub use db::{Db, KEY_HEX_LEN, generate_key_hex, meta_get, meta_set};
 pub use error::{Result, StorageError};
 pub use repo::{
     Category, ImportBatch, InsertOutcome, Ledger, NewAccount, NewCheckpoint, NewImportBatch,
