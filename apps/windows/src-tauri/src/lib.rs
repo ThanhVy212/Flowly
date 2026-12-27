@@ -30,11 +30,13 @@ use xu_ingest::service::Ingestor;
 use xu_ingest::statement::{AmountConvention, ColumnMap, StatementProfile, read_statement_file};
 use xu_storage::{
     Db, Ledger, NewAccount, NewBudget, NewCheckpoint, NewRecurring, NewTransaction, NewTransfer,
-    TransactionEdit, TxnQuery, meta_get, meta_set,
+    TransactionEdit, TxnOrder, TxnQuery, TxnSort, meta_get, meta_set,
 };
 
 const KEY_ENV: &str = "XU_DB_KEY";
 const BACKUP_PASSWORD_MIN: usize = 12;
+/// Upper bound for list commands so "load all" callers are not capped at 500.
+const MAX_LIST_ROWS: u32 = 100_000;
 /// `app_meta` key holding the week key (`week-YYYY-MM-DD`) of the latest
 /// Saturday weekly report the user already acknowledged.
 const WEEKLY_REPORT_ACK_KEY: &str = "weekly_report_ack";
@@ -915,7 +917,7 @@ fn list_transactions(
         let txns = db.query_transactions(
             ledger.id,
             &TxnQuery {
-                limit: limit.clamp(1, 500),
+                limit: limit.clamp(1, MAX_LIST_ROWS),
                 ..Default::default()
             },
         )?;
@@ -929,7 +931,7 @@ fn list_pending(
     limit: u32,
 ) -> std::result::Result<Vec<TxnDto>, String> {
     with_db(&state, |db, ledger, _| {
-        let txns = db.list_pending(ledger.id, limit.clamp(1, 500))?;
+        let txns = db.list_pending(ledger.id, limit.clamp(1, MAX_LIST_ROWS))?;
         txn_dtos(db, ledger.id, &txns)
     })
 }
@@ -940,7 +942,7 @@ fn list_unclassified(
     limit: u32,
 ) -> std::result::Result<Vec<TxnDto>, String> {
     with_db(&state, |db, ledger, _| {
-        let txns = db.list_confirmed_unclassified(ledger.id, limit.clamp(1, 500))?;
+        let txns = db.list_confirmed_unclassified(ledger.id, limit.clamp(1, MAX_LIST_ROWS))?;
         txn_dtos(db, ledger.id, &txns)
     })
 }
@@ -968,6 +970,15 @@ fn confirm_transactions(
 fn delete_transaction(state: State<'_, AppState>, id: String) -> std::result::Result<(), String> {
     with_db(&state, |db, _, _| {
         db.soft_delete_transaction(parse_uuid(&id)?)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn restore_transaction(state: State<'_, AppState>, id: String) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let txn = ledger_txn(db, ledger.id, &id)?;
+        db.restore_transaction(txn.id)?;
         Ok(())
     })
 }
@@ -1599,6 +1610,9 @@ struct SearchTxnInput {
     to_date: Option<String>,
     has_image: Option<bool>,
     merged: Option<bool>,
+    trashed: Option<bool>,
+    sort: Option<String>,
+    order: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -1796,6 +1810,21 @@ fn search_transactions(
             Some("business") => Some(ExpenseScope::Business),
             Some(other) => bail!("phân loại không hợp lệ: {other}"),
         };
+        let sort = match clean_opt(query.sort).as_deref() {
+            None | Some("date") => TxnSort::Date,
+            Some("amount") => TxnSort::Amount,
+            Some(other) => bail!("kiểu sắp xếp không hợp lệ: {other}"),
+        };
+        let order = match clean_opt(query.order).as_deref() {
+            None | Some("desc") => TxnOrder::Desc,
+            Some("asc") => TxnOrder::Asc,
+            Some(other) => bail!("chiều sắp xếp không hợp lệ: {other}"),
+        };
+        let merged = query.merged.unwrap_or(false);
+        let trashed = query.trashed.unwrap_or(false);
+        if merged && trashed {
+            bail!("không thể xem đồng thời giao dịch đã gộp và thùng rác");
+        }
         let filter = TxnQuery {
             status,
             account_id: clean_opt(query.account_id)
@@ -1814,8 +1843,11 @@ fn search_transactions(
             text: clean_opt(query.text),
             uncategorized: query.uncategorized.unwrap_or(false),
             has_image: query.has_image.unwrap_or(false),
-            merged: query.merged.unwrap_or(false),
-            limit: query.limit.unwrap_or(50).clamp(1, 200),
+            merged,
+            trashed,
+            sort,
+            order,
+            limit: query.limit.unwrap_or(50).clamp(1, MAX_LIST_ROWS),
             offset: query.offset.unwrap_or(0),
         };
         let total = db.count_transactions(ledger.id, &filter)?;
@@ -2505,24 +2537,48 @@ fn save_receipt_image(
     state: State<'_, AppState>,
     transaction_id: String,
     source_path: String,
+    replace: Option<bool>,
 ) -> std::result::Result<ReceiptImageInfoDto, String> {
     let compressed = xu_ocr::receipt_image::compress_receipt_image(Path::new(&source_path))
         .map_err(|error| format!("{error:#}"))?;
     let txn_id = parse_uuid(&transaction_id).map_err(|error| format!("{error:#}"))?;
     with_db(&state, |db, ledger, _| {
-        let info = db.create_receipt_image(
-            ledger.id,
-            txn_id,
-            xu_ocr::receipt_image::MIME,
-            compressed.width,
-            compressed.height,
-            &compressed.bytes,
-        )?;
+        let txn = ledger_txn(db, ledger.id, &txn_id.to_string())?;
+        let info = if replace.unwrap_or(false) {
+            db.replace_receipt_image(
+                ledger.id,
+                txn.id,
+                xu_ocr::receipt_image::MIME,
+                compressed.width,
+                compressed.height,
+                &compressed.bytes,
+            )?
+        } else {
+            db.create_receipt_image(
+                ledger.id,
+                txn.id,
+                xu_ocr::receipt_image::MIME,
+                compressed.width,
+                compressed.height,
+                &compressed.bytes,
+            )?
+        };
         Ok(ReceiptImageInfoDto {
             width: info.width,
             height: info.height,
             byte_size: info.byte_size,
         })
+    })
+}
+
+#[tauri::command]
+fn delete_receipt_image(
+    state: State<'_, AppState>,
+    transaction_id: String,
+) -> std::result::Result<usize, String> {
+    with_db(&state, |db, ledger, _| {
+        let txn = ledger_txn(db, ledger.id, &transaction_id)?;
+        Ok(db.delete_receipt_images(ledger.id, txn.id)?)
     })
 }
 
@@ -2633,6 +2689,7 @@ pub fn run() {
             list_unclassified,
             confirm_transactions,
             delete_transaction,
+            restore_transaction,
             set_transaction_category,
             set_transaction_scope,
             scope_overview,
@@ -2651,6 +2708,7 @@ pub fn run() {
             read_receipt,
             save_receipt_image,
             read_receipt_image,
+            delete_receipt_image,
             ocr_status,
             install_ocr_pack_auto,
             remove_ocr_pack,

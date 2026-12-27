@@ -17,7 +17,7 @@ pub use repo::{
     Budget, Category, ImportBatch, InsertOutcome, Ledger, NewAccount, NewBudget, NewCheckpoint,
     NewImportBatch, NewImportProfile, NewRawEvent, NewRecurring, NewSourceProfile, NewTransaction,
     NewTransfer, ParseState, ParseStatus, ReceiptImage, ReceiptImageInfo, Recurring, SourceProfile,
-    TransactionEdit, TxnQuery,
+    TransactionEdit, TxnOrder, TxnQuery, TxnSort,
 };
 
 pub use xu_domain::account::{Account, AccountType};
@@ -311,7 +311,26 @@ mod tests {
             db.get_import_batch(batch).unwrap().unwrap().status,
             "undone"
         );
-        let _ = txn;
+        // Undo reuses the soft-delete lifecycle: the rows land in the trash and
+        // can be restored individually without reopening the batch.
+        let trash = db
+            .query_transactions(
+                ledger,
+                &TxnQuery {
+                    trashed: true,
+                    limit: 100,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0].id, txn.id);
+        db.restore_transaction(txn.id).unwrap();
+        assert_eq!(db.account_balance(account.id).unwrap(), -20_000);
+        assert_eq!(
+            db.get_import_batch(batch).unwrap().unwrap().status,
+            "undone"
+        );
     }
 
     #[test]
@@ -645,6 +664,95 @@ mod tests {
     }
 
     #[test]
+    fn receipt_image_replacement_and_delete_keep_latest_live() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(ledger, NewAccount::new("MB", AccountType::Bank, "VND"))
+            .unwrap();
+        let txn = db
+            .create_transaction(ledger, NewTransaction::new(account.id, -20_000))
+            .unwrap();
+        let other = db
+            .create_transaction(ledger, NewTransaction::new(account.id, -30_000))
+            .unwrap();
+        let first_bytes = b"RIFF....WEBP-first";
+        let second_bytes = b"RIFF....WEBP-second";
+        let first = db
+            .create_receipt_image(ledger, txn.id, "image/webp", 400, 300, first_bytes)
+            .unwrap();
+        db.create_receipt_image(ledger, other.id, "image/webp", 100, 100, b"other")
+            .unwrap();
+
+        // A failed replacement must keep the previous image active.
+        let ops_before_failure = db.op_count().unwrap();
+        assert!(
+            db.replace_receipt_image(ledger, txn.id, "image/webp", 0, 10, second_bytes)
+                .is_err()
+        );
+        assert_eq!(db.op_count().unwrap(), ops_before_failure);
+        assert_eq!(
+            db.get_receipt_image(ledger, txn.id)
+                .unwrap()
+                .unwrap()
+                .info
+                .id,
+            first.id
+        );
+
+        // Atomic replace: the newest image becomes active, older ones are kept
+        // in history only and never returned by lookups.
+        let second = db
+            .replace_receipt_image(ledger, txn.id, "image/webp", 800, 600, second_bytes)
+            .unwrap();
+        assert_ne!(second.id, first.id);
+        let active = db.get_receipt_image(ledger, txn.id).unwrap().unwrap();
+        assert_eq!(active.info.id, second.id);
+        assert_eq!(active.info.width, 800);
+        assert_eq!(active.info.height, 600);
+        assert_eq!(active.data, second_bytes);
+        let old_deleted: bool = db
+            .conn()
+            .query_row(
+                "SELECT deleted_at IS NOT NULL FROM receipt_images WHERE id = ?1",
+                [first.id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(old_deleted);
+        assert!(
+            db.receipt_image_transaction_ids(ledger)
+                .unwrap()
+                .contains(&txn.id)
+        );
+
+        // Deleting removes only the live image and logs the change; repeating
+        // is a no-op, and another transaction's photo stays untouched.
+        let ops_before_delete = db.op_count().unwrap();
+        assert_eq!(db.delete_receipt_images(ledger, txn.id).unwrap(), 1);
+        assert_eq!(db.op_count().unwrap(), ops_before_delete + 1);
+        assert!(db.get_receipt_image(ledger, txn.id).unwrap().is_none());
+        let ids = db.receipt_image_transaction_ids(ledger).unwrap();
+        assert!(!ids.contains(&txn.id));
+        assert!(ids.contains(&other.id));
+        assert_eq!(db.delete_receipt_images(ledger, txn.id).unwrap(), 0);
+        assert_eq!(db.op_count().unwrap(), ops_before_delete + 1);
+
+        // A deleted photo can be re-added later as a new live image.
+        let third = db
+            .create_receipt_image(ledger, txn.id, "image/webp", 200, 100, first_bytes)
+            .unwrap();
+        assert_eq!(
+            db.get_receipt_image(ledger, txn.id)
+                .unwrap()
+                .unwrap()
+                .info
+                .id,
+            third.id
+        );
+    }
+
+    #[test]
     fn update_transaction_recomputes_base_and_logs_patch() {
         let db = db();
         let ledger = ledger(&db);
@@ -839,6 +947,198 @@ mod tests {
             .unwrap();
         assert_eq!(by_status, 2);
         let _ = c;
+    }
+
+    #[test]
+    fn transaction_sort_trash_and_restore() {
+        let db = db();
+        let ledger = ledger(&db);
+        let account = db
+            .create_account(ledger, NewAccount::new("MB Bank", AccountType::Bank, "VND"))
+            .unwrap();
+        let mk =
+            |amount, currency: Option<&str>, rate: Option<(i64, i64)>, date: &str, at: &str| {
+                let mut builder = NewTransaction::new(account.id, amount)
+                    .status(Status::Confirmed)
+                    .occurred_date(date)
+                    .occurred_at(at);
+                if let Some(code) = currency {
+                    builder = builder.currency(code);
+                }
+                if let Some((num, den)) = rate {
+                    builder = builder.fx_rate(num, den);
+                }
+                db.create_transaction(ledger, builder).unwrap()
+            };
+        let a = mk(
+            -50_000,
+            None,
+            None,
+            "2026-12-10",
+            "2026-12-10T09:00:00.000000Z",
+        );
+        let b = mk(
+            -200_000,
+            None,
+            None,
+            "2026-12-12",
+            "2026-12-12T08:00:00.000000Z",
+        );
+        let c = mk(
+            5_000_000,
+            None,
+            None,
+            "2026-12-11",
+            "2026-12-11T12:00:00.000000Z",
+        );
+        let d = mk(
+            -1_000,
+            Some("USD"),
+            Some((25_400, 1)),
+            "2026-12-09",
+            "2026-12-09T07:00:00.000000Z",
+        );
+        let e = mk(
+            -200_000,
+            None,
+            None,
+            "2026-12-12",
+            "2026-12-12T17:00:00.000000Z",
+        );
+        // Sorting by amount uses the VND base value, not the raw foreign amount.
+        assert_eq!(d.amount_minor, -1_000);
+        assert_eq!(d.base_amount_minor, -254_000);
+
+        let ids = |q: &TxnQuery| -> Vec<uuid::Uuid> {
+            db.query_transactions(ledger, q)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.id)
+                .collect()
+        };
+        let by_date_desc = TxnQuery {
+            limit: 100,
+            ..Default::default()
+        };
+        assert_eq!(ids(&by_date_desc), vec![e.id, b.id, c.id, a.id, d.id]);
+        let by_date_asc = TxnQuery {
+            sort: TxnSort::Date,
+            order: TxnOrder::Asc,
+            limit: 100,
+            ..Default::default()
+        };
+        assert_eq!(ids(&by_date_asc), vec![d.id, a.id, c.id, b.id, e.id]);
+        let by_amount_desc = TxnQuery {
+            sort: TxnSort::Amount,
+            order: TxnOrder::Desc,
+            limit: 100,
+            ..Default::default()
+        };
+        assert_eq!(ids(&by_amount_desc), vec![c.id, d.id, e.id, b.id, a.id]);
+        let by_amount_asc = TxnQuery {
+            sort: TxnSort::Amount,
+            order: TxnOrder::Asc,
+            limit: 100,
+            ..Default::default()
+        };
+        assert_eq!(ids(&by_amount_asc), vec![a.id, b.id, e.id, d.id, c.id]);
+        assert_eq!(db.count_transactions(ledger, &by_amount_desc).unwrap(), 5);
+
+        // Soft delete -> only in the trash -> restore back to live.
+        let total_before = 5_000_000 - 50_000 - 200_000 - 254_000 - 200_000;
+        assert_eq!(db.account_balance(account.id).unwrap(), total_before);
+        let ops_before_delete = db.op_count().unwrap();
+        db.soft_delete_transaction(b.id).unwrap();
+        assert_eq!(db.op_count().unwrap(), ops_before_delete + 1);
+        assert_eq!(
+            db.account_balance(account.id).unwrap(),
+            total_before + 200_000
+        );
+        assert_eq!(ids(&by_date_desc), vec![e.id, c.id, a.id, d.id]);
+        let trash_q = TxnQuery {
+            trashed: true,
+            limit: 100,
+            ..Default::default()
+        };
+        assert_eq!(ids(&trash_q), vec![b.id]);
+        assert_eq!(db.count_transactions(ledger, &trash_q).unwrap(), 1);
+        // Trash rows keep working with filters and paging.
+        assert!(
+            ids(&TxnQuery {
+                trashed: true,
+                text: Some("MB Bank".into()),
+                limit: 100,
+                ..Default::default()
+            })
+            .contains(&b.id)
+        );
+        assert!(
+            ids(&TxnQuery {
+                trashed: true,
+                offset: 1,
+                limit: 100,
+                ..Default::default()
+            })
+            .is_empty()
+        );
+
+        db.restore_transaction(b.id).unwrap();
+        assert_eq!(db.account_balance(account.id).unwrap(), total_before);
+        assert!(ids(&trash_q).is_empty());
+        assert_eq!(ids(&by_date_desc), vec![e.id, b.id, c.id, a.id, d.id]);
+        // Restoring a live row is a no-op and writes no op.
+        let ops_after_restore = db.op_count().unwrap();
+        assert_eq!(ops_after_restore, ops_before_delete + 2);
+        db.restore_transaction(b.id).unwrap();
+        assert_eq!(db.op_count().unwrap(), ops_after_restore);
+
+        // Op log records create, delete and restore for this row.
+        let actions: Vec<String> = {
+            let mut stmt = db
+                .conn()
+                .prepare(
+                    "SELECT op FROM op_log
+                     WHERE entity = 'transaction' AND entity_id = ?1
+                     ORDER BY seq ASC",
+                )
+                .unwrap();
+            let rows = stmt
+                .query_map([b.id.to_string()], |row| row.get::<_, String>(0))
+                .unwrap();
+            rows.collect::<std::result::Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(actions, vec!["create", "delete", "restore"]);
+
+        // Merged rows have their own lifecycle: they never appear in the trash
+        // and a plain restore refuses them; unmerge brings the row back live.
+        db.merge_transactions(a.id, e.id).unwrap();
+        assert!(ids(&trash_q).is_empty());
+        let merged_q = TxnQuery {
+            merged: true,
+            limit: 100,
+            ..Default::default()
+        };
+        assert_eq!(ids(&merged_q), vec![e.id]);
+        let ops_before_refused = db.op_count().unwrap();
+        assert!(db.restore_transaction(e.id).is_err());
+        assert_eq!(db.op_count().unwrap(), ops_before_refused);
+        assert_eq!(
+            db.get_transaction(e.id)
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some(),
+            true
+        );
+        db.unmerge_transaction(e.id).unwrap();
+        assert!(ids(&merged_q).is_empty());
+        assert!(ids(&by_date_desc).contains(&e.id));
+
+        // Unknown ids are reported as not found.
+        assert!(matches!(
+            db.restore_transaction(uuid::Uuid::now_v7()),
+            Err(StorageError::NotFound(_))
+        ));
     }
 
     #[test]

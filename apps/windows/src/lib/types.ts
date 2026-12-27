@@ -468,6 +468,9 @@ export interface SearchTxnInput {
   toDate?: string;
   hasImage?: boolean;
   merged?: boolean;
+  trashed?: boolean;
+  sort?: 'date' | 'amount';
+  order?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
 }

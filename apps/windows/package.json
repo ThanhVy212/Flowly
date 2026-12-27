@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "test:format": "node --test tests/format.test.mjs",
+    "test:format": "node --test tests/format.test.mjs tests/txn-prefill.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

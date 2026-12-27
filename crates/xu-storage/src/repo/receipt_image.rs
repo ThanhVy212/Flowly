@@ -36,6 +36,35 @@ impl Db {
         height: u32,
         data: &[u8],
     ) -> Result<ReceiptImageInfo> {
+        self.store_receipt_image(ledger_id, transaction_id, mime, width, height, data, false)
+    }
+
+    /// Store a new compressed receipt image and soft-delete older images of the
+    /// same transaction in the same database transaction, so a failed
+    /// replacement never loses the existing photo.
+    pub fn replace_receipt_image(
+        &self,
+        ledger_id: Uuid,
+        transaction_id: Uuid,
+        mime: &str,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> Result<ReceiptImageInfo> {
+        self.store_receipt_image(ledger_id, transaction_id, mime, width, height, data, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store_receipt_image(
+        &self,
+        ledger_id: Uuid,
+        transaction_id: Uuid,
+        mime: &str,
+        width: u32,
+        height: u32,
+        data: &[u8],
+        replace_previous: bool,
+    ) -> Result<ReceiptImageInfo> {
         if data.is_empty() {
             return Err(StorageError::Other("ảnh hóa đơn rỗng".into()));
         }
@@ -78,6 +107,41 @@ impl Db {
         let hlc = self.next_hlc()?;
         let now = now_utc();
         let tx = self.conn().unchecked_transaction()?;
+        if replace_previous {
+            let previous: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM receipt_images
+                     WHERE ledger_id = ?1 AND transaction_id = ?2 AND deleted_at IS NULL",
+                )?;
+                let rows = stmt.query_map(
+                    rusqlite::params![ledger_id.to_string(), transaction_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for raw in previous {
+                tx.execute(
+                    "UPDATE receipt_images
+                     SET deleted_at = ?1, updated_at = ?1, device_id = ?2
+                     WHERE id = ?3 AND deleted_at IS NULL",
+                    rusqlite::params![now, self.device_id(), raw],
+                )?;
+                let old_id = Uuid::parse_str(&raw)
+                    .map_err(|error| StorageError::Other(format!("receipt image id: {error}")))?;
+                self.append_op(
+                    &tx,
+                    ledger_id,
+                    &hlc,
+                    "receipt_image",
+                    old_id,
+                    "delete",
+                    &serde_json::json!({
+                        "transaction_id": transaction_id,
+                        "replaced_by": info.id,
+                    }),
+                )?;
+            }
+        }
         tx.execute(
             "INSERT INTO receipt_images
                (id, ledger_id, transaction_id, mime, width, height, byte_size, data,
@@ -109,6 +173,49 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(info)
+    }
+
+    /// Soft-delete every live image of a transaction; returns how many rows
+    /// were removed from the active set.
+    pub fn delete_receipt_images(&self, ledger_id: Uuid, transaction_id: Uuid) -> Result<usize> {
+        let ids: Vec<String> = {
+            let mut stmt = self.conn().prepare(
+                "SELECT id FROM receipt_images
+                 WHERE ledger_id = ?1 AND transaction_id = ?2 AND deleted_at IS NULL",
+            )?;
+            let rows = stmt.query_map(
+                rusqlite::params![ledger_id.to_string(), transaction_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let hlc = self.next_hlc()?;
+        let now = now_utc();
+        let tx = self.conn().unchecked_transaction()?;
+        for raw in &ids {
+            tx.execute(
+                "UPDATE receipt_images
+                 SET deleted_at = ?1, updated_at = ?1, device_id = ?2
+                 WHERE id = ?3 AND deleted_at IS NULL",
+                rusqlite::params![now, self.device_id(), raw],
+            )?;
+            let image_id = Uuid::parse_str(raw)
+                .map_err(|error| StorageError::Other(format!("receipt image id: {error}")))?;
+            self.append_op(
+                &tx,
+                ledger_id,
+                &hlc,
+                "receipt_image",
+                image_id,
+                "delete",
+                &serde_json::json!({ "transaction_id": transaction_id }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(ids.len())
     }
 
     /// Latest live image for a transaction, if any.

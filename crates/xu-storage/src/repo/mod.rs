@@ -27,7 +27,7 @@ pub use profile::{NewCheckpoint, NewSourceProfile, SourceProfile};
 pub use raw::{InsertOutcome, NewRawEvent, ParseState, ParseStatus};
 pub use receipt_image::{ReceiptImage, ReceiptImageInfo};
 pub use recurring::{NewRecurring, Recurring};
-pub use transaction::{NewTransaction, NewTransfer, TransactionEdit, TxnQuery};
+pub use transaction::{NewTransaction, NewTransfer, TransactionEdit, TxnOrder, TxnQuery, TxnSort};
 
 pub(crate) fn get_uuid(row: &Row<'_>, name: &str) -> rusqlite::Result<Uuid> {
     let raw: String = row.get(name)?;

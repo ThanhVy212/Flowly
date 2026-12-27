@@ -93,6 +93,7 @@ const txns: TxnDto[] = [
     note: 'GRAB* RIDE',
     status: 'confirmed',
     category: 'Grab/Taxi',
+    categoryId: 'cat-taxi',
     scope: 'personal',
     businessParty: null,
     invoiceNumber: null,
@@ -177,6 +178,34 @@ const txns: TxnDto[] = [
     note: 'NETFLIX (USD)',
     status: 'confirmed',
     category: 'Hoá đơn',
+    categoryId: 'cat-bill',
+    scope: 'personal',
+    businessParty: null,
+    invoiceNumber: null,
+    vatMinor: null,
+    reimbursable: false,
+    reportedAt: null,
+    flag: null
+  }
+];
+
+// One sample soft-deleted row so the "Thùng rác" tab has something to show in
+// browser preview. Real deletions/restores require the Tauri app.
+const trashedTxns: TxnDto[] = [
+  {
+    id: 'demo-txn-trash',
+    accountId: 'demo-mb',
+    accountName: 'MB Bank',
+    currency: 'VND',
+    amountMinor: -120_000,
+    baseAmountMinor: -120_000,
+    fxRateNum: null,
+    fxRateDen: null,
+    occurredDate: todayIso(),
+    note: 'Giao dịch đã xoá (mẫu)',
+    status: 'confirmed',
+    category: 'Ăn uống',
+    categoryId: 'cat-food',
     scope: 'personal',
     businessParty: null,
     invoiceNumber: null,
@@ -802,11 +831,12 @@ export function demoTransaction(id: string): TxnDto {
 
 export function demoSearchTransactions(query: SearchTxnInput = {}): TxnPageDto {
   if (query.merged) return { rows: [], total: 0 };
+  const source = query.trashed ? trashedTxns : txns;
   const categoryName = query.categoryId
     ? categories.find((category) => category.id === query.categoryId)?.name
     : undefined;
   const text = (query.text ?? '').trim().toLocaleLowerCase('vi');
-  const matched = txns.filter((txn) => {
+  const matched = source.filter((txn) => {
     if (query.status && txn.status !== query.status) return false;
     if (query.accountId && txn.accountId !== query.accountId) return false;
     if (categoryName && txn.category !== categoryName) return false;
@@ -829,6 +859,17 @@ export function demoSearchTransactions(query: SearchTxnInput = {}): TxnPageDto {
       if (!haystack.includes(text)) return false;
     }
     return true;
+  });
+  const dir = query.order === 'asc' ? 1 : -1;
+  matched.sort((a, b) => {
+    if (query.sort === 'amount') {
+      const byAmount = (Math.abs(a.baseAmountMinor) - Math.abs(b.baseAmountMinor)) * dir;
+      if (byAmount !== 0) return byAmount;
+    }
+    if (a.occurredDate !== b.occurredDate) {
+      return (a.occurredDate < b.occurredDate ? -1 : 1) * dir;
+    }
+    return a.id.localeCompare(b.id) * dir;
   });
   const offset = Math.max(0, query.offset ?? 0);
   const limit = Math.max(1, query.limit ?? 25);

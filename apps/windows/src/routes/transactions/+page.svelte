@@ -3,12 +3,17 @@
   import { page } from '$app/state';
   import {
     confirmTransactions,
+    deleteReceiptImage,
     deleteTransaction,
     getTransaction,
     isTauri,
     listAccounts,
     listCategories,
     mergeTransactions,
+    pickFile,
+    readReceiptImage,
+    restoreTransaction,
+    saveReceiptImage,
     searchTransactions,
     unmergeTransaction,
     updateTransaction
@@ -48,6 +53,9 @@
   let uncategorized = $state(false);
   let hasImage = $state(false);
   let merged = $state(false);
+  let trashed = $state(false);
+  let sort = $state<'date' | 'amount'>('date');
+  let order = $state<'asc' | 'desc'>('desc');
 
   let mergeSurvivor = $state<TxnDto | null>(null);
 
@@ -64,6 +72,11 @@
   let editReimbursable = $state(false);
   let editCurrency = $state('VND');
   let editFxRate = $state('');
+  let editHasImage = $state(false);
+  let editImageData = $state<string | null>(null);
+  let editImageLoading = $state(false);
+  let editImageBusy = $state(false);
+  let editImageError = $state<string | null>(null);
 
   const totalPages = $derived(Math.max(1, Math.ceil(total / PAGE_SIZE)));
   const editAccount = $derived(accounts.find((account) => account.id === editAccountId));
@@ -97,7 +110,10 @@
       fromDate: fromDate || undefined,
       toDate: toDate || undefined,
       hasImage: hasImage || undefined,
-      merged: merged || undefined,
+      merged: (!trashed && merged) || undefined,
+      trashed: trashed || undefined,
+      sort,
+      order,
       limit: PAGE_SIZE,
       offset: (nextPage - 1) * PAGE_SIZE
     };
@@ -123,6 +139,20 @@
     await load(1);
   }
 
+  async function applySort() {
+    mergeSurvivor = null;
+    await load(1);
+  }
+
+  async function switchTab(nextTrashed: boolean) {
+    if (trashed === nextTrashed) return;
+    trashed = nextTrashed;
+    if (trashed) merged = false;
+    mergeSurvivor = null;
+    editing = null;
+    await load(1);
+  }
+
   async function resetFilters() {
     text = '';
     status = '';
@@ -134,6 +164,8 @@
     uncategorized = false;
     hasImage = false;
     merged = false;
+    sort = 'date';
+    order = 'desc';
     mergeSurvivor = null;
     await load(1);
   }
@@ -174,14 +206,31 @@
 
   async function removeRow(txn: TxnDto) {
     if (!requireTauri()) return;
-    if (!window.confirm('Xoá mềm giao dịch này? Giao dịch vẫn còn trong backup.')) return;
+    if (!window.confirm('Xoá giao dịch này? Giao dịch sẽ nằm trong Thùng rác và có thể khôi phục.'))
+      return;
     busy = true;
     error = null;
     notice = null;
     try {
       await deleteTransaction(txn.id);
       if (editing?.id === txn.id) editing = null;
-      notice = 'Đã xoá mềm giao dịch.';
+      notice = 'Đã chuyển giao dịch vào Thùng rác — có thể khôi phục ở tab Thùng rác.';
+      await reloadAfterChange();
+    } catch (err) {
+      error = message(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function restoreRow(txn: TxnDto) {
+    if (!requireTauri()) return;
+    busy = true;
+    error = null;
+    notice = null;
+    try {
+      await restoreTransaction(txn.id);
+      notice = 'Đã khôi phục giao dịch về danh sách.';
       await reloadAfterChange();
     } catch (err) {
       error = message(err);
@@ -250,9 +299,97 @@
       txn.fxRateNum != null && txn.fxRateDen != null
         ? fxRateToInput({ num: txn.fxRateNum, den: txn.fxRateDen })
         : '';
+    editHasImage = Boolean(txn.hasReceiptImage);
+    editImageData = null;
+    editImageLoading = false;
+    editImageBusy = false;
+    editImageError = null;
     mergeSurvivor = null;
     await tick();
     document.getElementById('txn-edit')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  async function toggleEditImage() {
+    if (editImageData) {
+      editImageData = null;
+      return;
+    }
+    if (!editing) return;
+    editImageLoading = true;
+    editImageError = null;
+    try {
+      const data = await readReceiptImage(editing.id);
+      if (data) {
+        editImageData = data;
+      } else {
+        editImageError = 'Không tìm thấy ảnh hóa đơn đã lưu cho giao dịch này.';
+      }
+    } catch (err) {
+      editImageError = message(err);
+    } finally {
+      editImageLoading = false;
+    }
+  }
+
+  function markEditImagePresence(hasImage: boolean) {
+    if (!editing) return;
+    const id = editing.id;
+    editHasImage = hasImage;
+    editing = { ...editing, hasReceiptImage: hasImage };
+    rows = rows.map((row) => (row.id === id ? { ...row, hasReceiptImage: hasImage } : row));
+    if (!hasImage) editImageData = null;
+  }
+
+  async function chooseEditImage() {
+    if (!editing || editImageBusy) return;
+    if (!requireTauri()) return;
+    editImageError = null;
+    try {
+      const file = await pickFile([
+        { name: 'Ảnh hóa đơn', extensions: ['jpg', 'jpeg', 'png', 'webp'] }
+      ]);
+      if (!file) return;
+      const hadImage = editHasImage;
+      editImageBusy = true;
+      try {
+        await saveReceiptImage({
+          transactionId: editing.id,
+          sourcePath: file,
+          replace: true
+        });
+        markEditImagePresence(true);
+        editImageData = null;
+        notice = hadImage
+          ? 'Đã thay ảnh hóa đơn của giao dịch.'
+          : 'Đã thêm ảnh hóa đơn cho giao dịch.';
+      } finally {
+        editImageBusy = false;
+      }
+    } catch (err) {
+      editImageError = message(err);
+    }
+  }
+
+  async function removeEditImage() {
+    if (!editing || editImageBusy) return;
+    if (!requireTauri()) return;
+    if (
+      !window.confirm(
+        'Xoá ảnh hóa đơn đã lưu của giao dịch này? Ảnh gốc trên máy không bị ảnh hưởng.'
+      )
+    )
+      return;
+    editImageBusy = true;
+    editImageError = null;
+    try {
+      await deleteReceiptImage(editing.id);
+      markEditImagePresence(false);
+      notice = 'Đã xoá ảnh hóa đơn của giao dịch.';
+    } catch (err) {
+      editImageError = message(err);
+    } finally {
+      editImageBusy = false;
+    }
   }
 
   function onEditAccountChange(event: Event) {
@@ -447,10 +584,63 @@
           Huỷ
         </button>
         <span class="muted" style="font-size:12px">
-          Chi tiết hóa đơn / ảnh gốc đã lưu được giữ nguyên.
+          Chi tiết hóa đơn được giữ nguyên; ảnh hóa đơn quản lý ở mục bên dưới.
         </span>
       </div>
     </form>
+    <div class="receipt-edit">
+      <div class="receipt-head">
+        <div>
+          <strong>Ảnh hóa đơn</strong>
+          <div class="muted" style="font-size:12px">
+            {editHasImage
+              ? 'Ảnh đã lưu được nén WebP và giữ cùng giao dịch; thay ảnh sẽ thay bản đang dùng.'
+              : 'Chưa có ảnh hóa đơn cho giao dịch này.'}
+          </div>
+        </div>
+        <div class="row-actions" style="min-width:0">
+          {#if editHasImage}
+            <button
+              class="btn secondary small"
+              type="button"
+              onclick={toggleEditImage}
+              disabled={busy || editImageBusy || editImageLoading}
+            >
+              {editImageLoading ? 'Đang tải ảnh…' : editImageData ? 'Ẩn ảnh' : 'Xem ảnh'}
+            </button>
+          {/if}
+          <button
+            class="btn small"
+            type="button"
+            onclick={chooseEditImage}
+            disabled={busy || editImageBusy}
+          >
+            {editImageBusy ? 'Đang xử lý ảnh…' : editHasImage ? 'Đổi ảnh' : 'Thêm ảnh'}
+          </button>
+          {#if editHasImage}
+            <button
+              class="btn danger small"
+              type="button"
+              onclick={removeEditImage}
+              disabled={busy || editImageBusy}
+            >
+              Xoá ảnh
+            </button>
+          {/if}
+        </div>
+      </div>
+      {#if editImageError}
+        <div class="receipt-error">{editImageError}</div>
+      {/if}
+      {#if editImageData}
+        <img class="receipt-preview" src={editImageData} alt="Ảnh hóa đơn đã lưu" />
+      {/if}
+      {#if !isTauri}
+        <div class="muted" style="font-size:12px;margin-top:4px">
+          Chế độ xem trước: thêm/đổi/xoá ảnh cần app Tauri.
+        </div>
+      {/if}
+    </div>
   </section>
 {/if}
 
@@ -459,10 +649,36 @@
     <div>
       <h2>Giao dịch</h2>
       <div class="sub">
-        Tìm kiếm, lọc, sửa, xoá, duyệt, gộp trùng và xem lại hóa đơn / ảnh giao dịch.
+        Tìm kiếm, lọc, sắp xếp, sửa, nhân bản, xoá (có Thùng rác), duyệt, gộp trùng và xem lại hóa
+        đơn / ảnh giao dịch.
       </div>
     </div>
-    <span class="badge confirmed">{total} giao dịch khớp</span>
+    <span class="badge confirmed">
+      {trashed ? `Thùng rác · ${total} giao dịch` : `${total} giao dịch khớp`}
+    </span>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="Danh sách giao dịch">
+    <button
+      type="button"
+      role="tab"
+      aria-selected={!trashed}
+      class:active={!trashed}
+      onclick={() => switchTab(false)}
+      disabled={busy || loading}
+    >
+      Giao dịch
+    </button>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={trashed}
+      class:active={trashed}
+      onclick={() => switchTab(true)}
+      disabled={busy || loading}
+    >
+      Thùng rác
+    </button>
   </div>
 
   <form class="filter-grid" onsubmit={(event) => { event.preventDefault(); void applyFilters(); }}>
@@ -517,6 +733,36 @@
       <label for="txn-to">Đến ngày</label>
       <DateField id="txn-to" bind:value={toDate} />
     </div>
+    <div class="field">
+      <label for="txn-sort">Sắp xếp</label>
+      <select
+        id="txn-sort"
+        value={sort}
+        onchange={(event) => {
+          sort = (event.currentTarget as HTMLSelectElement).value as 'date' | 'amount';
+          void applySort();
+        }}
+        disabled={busy || loading}
+      >
+        <option value="date">Ngày giao dịch</option>
+        <option value="amount">Số tiền (trị tuyệt đối)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="txn-order">Thứ tự</label>
+      <select
+        id="txn-order"
+        value={order}
+        onchange={(event) => {
+          order = (event.currentTarget as HTMLSelectElement).value as 'asc' | 'desc';
+          void applySort();
+        }}
+        disabled={busy || loading}
+      >
+        <option value="desc">Giảm dần (mới nhất / lớn nhất)</option>
+        <option value="asc">Tăng dần (cũ nhất / nhỏ nhất)</option>
+      </select>
+    </div>
     <div class="field checkbox">
       <input id="txn-uncat" type="checkbox" bind:checked={uncategorized} disabled={busy || merged} />
       <label for="txn-uncat">Chưa phân loại</label>
@@ -526,7 +772,12 @@
       <label for="txn-img">Có ảnh hóa đơn</label>
     </div>
     <div class="field checkbox">
-      <input id="txn-merged" type="checkbox" bind:checked={merged} disabled={busy} />
+      <input
+        id="txn-merged"
+        type="checkbox"
+        bind:checked={merged}
+        disabled={busy || trashed}
+      />
       <label for="txn-merged">Đã gộp</label>
     </div>
     <div class="row-flex filter-actions">
@@ -551,7 +802,9 @@
   {#if loading}
     <div class="empty">Đang tải giao dịch…</div>
   {:else if rows.length === 0}
-    <div class="empty">Không có giao dịch nào khớp bộ lọc.</div>
+    <div class="empty">
+      {trashed ? 'Thùng rác trống.' : 'Không có giao dịch nào khớp bộ lọc.'}
+    </div>
   {:else}
     <div class="table-scroll">
       <table>
@@ -613,7 +866,11 @@
               </td>
               <td>
                 <div class="row-actions">
-                  {#if merged}
+                  {#if trashed}
+                    <button class="btn small" onclick={() => restoreRow(txn)} disabled={busy}>
+                      Khôi phục
+                    </button>
+                  {:else if merged}
                     <button class="btn secondary small" onclick={() => undoMerge(txn)} disabled={busy}>
                       Hoàn tác gộp
                     </button>
@@ -636,6 +893,7 @@
                     <button class="btn secondary small" onclick={() => openEdit(txn)} disabled={busy}>
                       Sửa
                     </button>
+                    <a class="btn secondary small" href={`/add?from=${txn.id}`}>Nhân bản</a>
                     <button class="btn secondary small" onclick={() => startMerge(txn)} disabled={busy}>
                       Gộp
                     </button>
@@ -676,6 +934,61 @@
 </section>
 
 <style>
+  .tabs {
+    display: flex;
+    gap: 6px;
+    margin: 12px 0 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .tabs button {
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 7px 14px;
+    font: inherit;
+    font-size: 0.86rem;
+    font-weight: 600;
+    cursor: pointer;
+    margin-bottom: -1px;
+  }
+  .tabs button.active {
+    color: var(--ink);
+    background: var(--panel-2);
+    border-color: var(--line);
+    border-bottom: 1px solid var(--panel-2);
+  }
+  .tabs button:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+  .receipt-edit {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+  .receipt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .receipt-error {
+    margin-top: 6px;
+    color: var(--danger, #b42318);
+    font-size: 12px;
+  }
+  .receipt-preview {
+    display: block;
+    max-width: min(100%, 520px);
+    max-height: 520px;
+    margin-top: 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: #fff;
+  }
   .filter-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { page } from '$app/state';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import {
     addTransaction,
     deleteTransaction,
+    getTransaction,
     isTauri,
     latestFxRate,
     listAccounts,
@@ -14,6 +16,7 @@
     readReceipt,
     saveReceiptImage
   } from '$lib/backend';
+  import { duplicateDraft } from '$lib/txn-prefill';
   import DateField from '$lib/DateField.svelte';
   import TxnDetails from '$lib/TxnDetails.svelte';
   import {
@@ -40,6 +43,9 @@
   } from '$lib/types';
 
   type ScopeValue = '' | 'personal' | 'business';
+
+  /** Recent-history window for duplicate checks / suggestions (not 200). */
+  const HISTORY_LIMIT = 100_000;
 
   let accounts = $state<AccountDto[]>([]);
   let categories = $state<CategoryDto[]>([]);
@@ -88,6 +94,9 @@
   let categorySuggestion = $state<{ id: string; name: string } | null>(null);
   let lastSaved = $state<{ id: string; label: string; snapshot: FormSnapshot } | null>(null);
   let undoBusy = $state(false);
+  /** Set when the form was prefilled from an existing transaction ("Nhân bản"). */
+  let prefillSourceId = $state<string | null>(null);
+  let prefillLabel = $state<string | null>(null);
 
   type FormSnapshot = {
     accountId: string;
@@ -202,6 +211,64 @@
     }
   }
 
+  function visibleCategoriesForScope(target: ScopeValue): CategoryDto[] {
+    return categories.filter((category) => {
+      if (target === 'business') {
+        return category.scope === null || category.scope === 'business';
+      }
+      if (target === 'personal') {
+        return category.scope === null || category.scope === 'personal';
+      }
+      return category.scope === null;
+    });
+  }
+
+  async function applyPrefill(fromId: string) {
+    let txn: TxnDto;
+    try {
+      txn = await getTransaction(fromId);
+    } catch (err) {
+      error = `Không điền sẵn được giao dịch nguồn: ${message(err)}`;
+      return;
+    }
+    const sourceAccount = accounts.find((item) => item.id === txn.accountId);
+    const account =
+      sourceAccount && !sourceAccount.archived ? sourceAccount : selectedAccount;
+    if (!account) return;
+    accountId = account.id;
+    const draft = duplicateDraft(txn, todayIso(), account.id, account.currency);
+    txnCurrency = draft.currency;
+    fxRate = draft.fxRate;
+    ratePrefillNote =
+      draft.currency !== 'VND' && draft.fxRate
+        ? `Đã điền tỷ giá của giao dịch gốc cho 1 ${draft.currency} (có thể sửa).`
+        : null;
+    amount = draft.amount;
+    date = draft.date;
+    note = draft.note;
+    scope = draft.scope;
+    businessParty = draft.businessParty;
+    invoiceNumber = draft.invoiceNumber;
+    vat = draft.vat;
+    reimbursable = draft.reimbursable;
+    status = draft.status;
+    attachedDetails = draft.details;
+    attachedCurrency = draft.detailsCurrency;
+    attachedImagePath = null;
+    categoryId =
+      draft.categoryId &&
+      visibleCategoriesForScope(draft.scope).some((category) => category.id === draft.categoryId)
+        ? draft.categoryId
+        : '';
+    prefillSourceId = draft.sourceId;
+    prefillLabel = `${formatDual(txn.amountMinor, txn.currency, txn.baseAmountMinor)} ngày ${formatDate(txn.occurredDate)}${txn.note ? ` — ${txn.note}` : ''}`;
+    clearDuplicateHint();
+    clearOcrState();
+    categorySuggestion = null;
+    notice =
+      'Đã điền sẵn từ giao dịch gốc — ngày mặc định là hôm nay, trạng thái chờ duyệt. Kiểm tra lại rồi bấm lưu. Ảnh hóa đơn gốc không được sao chép.';
+  }
+
   async function load() {
     loading = true;
     error = null;
@@ -217,6 +284,8 @@
         const account = accounts.find((item) => item.id === accountId);
         await setCurrency(account?.currency ?? 'VND');
       }
+      const fromId = page.url.searchParams.get('from');
+      if (fromId) await applyPrefill(fromId);
     } catch (err) {
       error = message(err);
     } finally {
@@ -276,9 +345,11 @@
       if (duplicateSignature !== signature) {
         const amountMinor = parseAmountMinor(amount, txnCurrency);
         if (amountMinor !== null) {
-          const recent = await listTransactions(200);
+          const recent = await listTransactions(HISTORY_LIMIT);
           const wantedNote = normalizeNote(note);
           const match = recent.find((item) => {
+            // The transaction this form was duplicated from is expected to match.
+            if (item.id === prefillSourceId) return false;
             if (
               item.accountId !== accountId ||
               item.currency !== txnCurrency ||
@@ -366,6 +437,8 @@
       duplicateHint = null;
       duplicateSignature = '';
       categorySuggestion = null;
+      prefillSourceId = null;
+      prefillLabel = null;
       amount = '';
       note = '';
       categoryId = '';
@@ -482,7 +555,7 @@
     categorySuggestion = null;
     if (!isTauri || categoryId || note.trim().length < 3) return;
     try {
-      const recent = await listTransactions(200);
+      const recent = await listTransactions(HISTORY_LIMIT);
       const key = normalizeNote(note);
       const hit = recent.find(
         (item) => item.category && normalizeNote(item.note ?? '') === key
@@ -750,7 +823,7 @@
     }
     batchBusy = true;
     try {
-      const recent = await listTransactions(200);
+      const recent = await listTransactions(HISTORY_LIMIT);
       const duplicateIndexes: number[] = [];
       const chosenSet = new Set(chosen.map(({ index }) => index));
       chosen.forEach(({ item, index }, position) => {
@@ -892,6 +965,19 @@
       Chưa có tài khoản. <a href="/">Tạo tài khoản trước</a> rồi quay lại.
     </div>
   {:else}
+    {#if prefillLabel}
+      <div class="prefill-banner">
+        <div>
+          <strong>Đang nhân bản giao dịch:</strong>
+          {prefillLabel}.
+          <div class="hint-line">
+            Ngày mặc định là hôm nay, trạng thái Chờ duyệt; ảnh hóa đơn gốc không được sao chép.
+            Sửa các trường cần thiết rồi bấm Lưu giao dịch.
+          </div>
+        </div>
+        <a href="/add" data-sveltekit-reload>Nhập mới từ đầu</a>
+      </div>
+    {/if}
     <details class="paste-box">
       <summary>Dán tin nhắn / thông báo ngân hàng</summary>
       <div class="field">
@@ -1359,6 +1445,25 @@
     font-size: 0.8rem;
     line-height: 1.4;
     color: var(--muted);
+  }
+  .prefill-banner {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 0.75rem 0 1rem;
+    padding: 0.65rem 0.85rem;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--brand-soft);
+    font-size: 0.88rem;
+    line-height: 1.45;
+  }
+  .prefill-banner a {
+    color: var(--brand-strong);
+    font-size: 0.82rem;
+    white-space: nowrap;
   }
   .paste-box {
     margin: 0 0 1rem;

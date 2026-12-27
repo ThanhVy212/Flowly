@@ -186,6 +186,25 @@ impl NewTransaction {
     }
 }
 
+/// Ordering key for transaction lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TxnSort {
+    /// `occurred_at` (most recent first by default).
+    #[default]
+    Date,
+    /// Absolute VND value (`ABS(base_amount_minor)`) so the largest expense or
+    /// income comes first when descending.
+    Amount,
+}
+
+/// Sort direction for transaction lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TxnOrder {
+    #[default]
+    Desc,
+    Asc,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TxnQuery {
     pub status: Option<Status>,
@@ -204,6 +223,11 @@ pub struct TxnQuery {
     /// `true` lists rows that were merged into another one (for unmerge);
     /// `false` (default) lists normal rows.
     pub merged: bool,
+    /// `true` lists soft-deleted rows that are not merged (the trash view).
+    /// Ignored when `merged` is true.
+    pub trashed: bool,
+    pub sort: TxnSort,
+    pub order: TxnOrder,
     pub limit: u32,
     pub offset: u32,
 }
@@ -758,9 +782,10 @@ impl Db {
         let sql = format!(
             "SELECT {TXN_COLS} FROM transactions t
              WHERE {}
-             ORDER BY t.occurred_at DESC, t.id DESC
+             ORDER BY {}
              LIMIT ?12 OFFSET ?13",
-            txn_filter_sql()
+            txn_filter_sql(),
+            txn_order_sql(query.sort, query.order)
         );
         let limit = if query.limit == 0 { 50 } else { query.limit } as i64;
         let offset = i64::from(query.offset);
@@ -901,6 +926,40 @@ impl Db {
             "transaction",
             id,
             "delete",
+            &serde_json::json!({}),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Restore a soft-deleted transaction from the trash. Idempotent on live
+    /// rows; merged rows must be restored with `unmerge_transaction` instead.
+    pub fn restore_transaction(&self, id: Uuid) -> Result<()> {
+        let txn = self
+            .get_transaction(id)?
+            .ok_or_else(|| StorageError::NotFound(format!("transaction {id}")))?;
+        if txn.merged_into_id.is_some() {
+            return Err(StorageError::Other(
+                "giao dịch đã gộp — dùng hoàn tác gộp để khôi phục".into(),
+            ));
+        }
+        if txn.deleted_at.is_none() {
+            return Ok(());
+        }
+        let hlc = self.next_hlc()?;
+        let tx = self.conn().unchecked_transaction()?;
+        tx.execute(
+            "UPDATE transactions SET deleted_at = NULL, updated_at = ?1, device_id = ?2
+             WHERE id = ?3 AND merged_into_id IS NULL",
+            rusqlite::params![hlc.to_string(), self.device_id(), id.to_string()],
+        )?;
+        self.append_op(
+            &tx,
+            txn.ledger_id,
+            &hlc,
+            "transaction",
+            id,
+            "restore",
             &serde_json::json!({}),
         )?;
         tx.commit()?;
@@ -1444,12 +1503,27 @@ fn like_pattern(raw: &str) -> Option<String> {
     Some(escaped)
 }
 
+/// `ORDER BY` body from the allowlisted sort key/direction (`TxnSort`/`TxnOrder`).
+fn txn_order_sql(sort: TxnSort, order: TxnOrder) -> &'static str {
+    match (sort, order) {
+        (TxnSort::Date, TxnOrder::Desc) => "t.occurred_at DESC, t.id DESC",
+        (TxnSort::Date, TxnOrder::Asc) => "t.occurred_at ASC, t.id ASC",
+        (TxnSort::Amount, TxnOrder::Desc) => {
+            "ABS(t.base_amount_minor) DESC, t.occurred_at DESC, t.id DESC"
+        }
+        (TxnSort::Amount, TxnOrder::Asc) => {
+            "ABS(t.base_amount_minor) ASC, t.occurred_at ASC, t.id ASC"
+        }
+    }
+}
+
 /// `WHERE` body shared by `query_transactions` and `count_transactions`.
-/// Placeholders ?1..?11; `?2 = 1` selects merged rows instead of live rows.
+/// Placeholders ?1..?11; `?2` is 0 = live rows, 1 = merged rows, 2 = trash.
 fn txn_filter_sql() -> &'static str {
     "t.ledger_id = ?1
      AND ((?2 = 1 AND t.merged_into_id IS NOT NULL)
-          OR (?2 = 0 AND t.deleted_at IS NULL AND t.merged_into_id IS NULL))
+          OR (?2 = 0 AND t.deleted_at IS NULL AND t.merged_into_id IS NULL)
+          OR (?2 = 2 AND t.deleted_at IS NOT NULL AND t.merged_into_id IS NULL))
      AND (?3 IS NULL OR t.status = ?3)
      AND (?4 IS NULL OR t.account_id = ?4)
      AND (?5 IS NULL OR t.category_id = ?5)
@@ -1468,9 +1542,16 @@ fn txn_filter_sql() -> &'static str {
 
 fn txn_filter_params(ledger_id: Uuid, query: &TxnQuery) -> Vec<rusqlite::types::Value> {
     use rusqlite::types::Value;
+    let list_mode = if query.merged {
+        1
+    } else if query.trashed {
+        2
+    } else {
+        0
+    };
     vec![
         Value::Text(ledger_id.to_string()),
-        Value::Integer(i64::from(query.merged)),
+        Value::Integer(list_mode),
         opt_text(query.status.map(|s| s.as_str().to_string())),
         opt_text(query.account_id.map(|v| v.to_string())),
         opt_text(query.category_id.map(|v| v.to_string())),

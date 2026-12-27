@@ -12,6 +12,9 @@
   import { app, message } from '$lib/state.svelte';
   import type { AccountDto, TxnDto } from '$lib/types';
 
+  /** Load all recent transactions (no hidden 200-row cap). */
+  const RECENT_LIMIT = 100_000;
+
   let accounts = $state<AccountDto[]>([]);
   let recent = $state<TxnDto[]>([]);
   let loading = $state(true);
@@ -58,7 +61,7 @@
     try {
       const [nextAccounts, page] = await Promise.all([
         listAccounts(),
-        searchTransactions({ limit: 200 })
+        searchTransactions({ limit: RECENT_LIMIT })
       ]);
       accounts = nextAccounts;
       recent = page.rows;
@@ -77,7 +80,7 @@
 
   async function reloadRecent() {
     try {
-      const page = await searchTransactions({ limit: 200 });
+      const page = await searchTransactions({ limit: RECENT_LIMIT });
       recent = page.rows;
     } catch (err) {
       error = message(err);

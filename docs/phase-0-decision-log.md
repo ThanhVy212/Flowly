@@ -899,6 +899,81 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   `xu-storage` **27/27**, `xu-analytics` **14/14**, `cargo check -p xu-windows
   --offline` pass, `npm run check` 0 lỗi/0 cảnh báo.
 
+## Đợt “hoàn thiện các khoảng trống” - Phase 1 (vòng đời giao dịch)
+
+- **D37 - Sắp xếp, Thùng rác, khôi phục, ảnh hóa đơn, nhân bản**:
+  - **Storage sắp xếp**: `TxnSort { Date, Amount }` (mặc định `Date`) và
+    `TxnOrder { Desc, Asc }` (mặc định `Desc`) thêm vào `TxnQuery`; ORDER BY
+    allowlist cố định trong `txn_order_sql`, tie-break theo `occurred_at` + `id`.
+    Sắp theo số tiền dùng `ABS(t.base_amount_minor)` (số VND quy đổi) nên giao
+    dịch ngoại tệ đứng đúng theo giá trị quy đổi, không theo số tiền gốc.
+    `count_transactions` vẫn bind 11 tham số lọc như trước.
+  - **Storage Thùng rác + khôi phục**: `TxnQuery.trashed`; `?2` có 3 trạng thái
+    `0` sống (`deleted_at IS NULL AND merged_into_id IS NULL`), `1` đã gộp
+    (`merged_into_id IS NOT NULL`), `2` thùng rác (`deleted_at IS NOT NULL AND
+    merged_into_id IS NULL`, `merged` được ưu tiên nếu cả hai bật).
+    `restore_transaction(id)`: idempotent trên dòng sống (không ghi op), từ chối
+    dòng đã gộp (“dùng hoàn tác gộp”), không có id -> `NotFound`; khi khôi phục
+    thật thì set `deleted_at = NULL` + log op `transaction/restore`; xoá mềm vẫn
+    chặn chân chuyển khoản và log `transaction/delete`. `undo_import_batch` dùng
+    chung vòng đời xoá mềm nên các dòng bị hoàn tác nhập nằm trong Thùng rác và
+    khôi phục lẻ được mà không đổi trạng thái batch (`undone`).
+  - **Storage ảnh hóa đơn**: `replace_receipt_image` thay ảnh nguyên tử (xoá mềm
+    ảnh cũ + tạo ảnh mới trong cùng transaction, log metadata `delete` cũ +
+    `create` mới); nếu ảnh mới lỗi validate/ghi thì ảnh cũ vẫn là ảnh đang dùng.
+    `delete_receipt_images(ledger, txn)` xoá mềm toàn bộ ảnh đang sống, trả số
+    lượng (0 thì không ghi op), mỗi ảnh log `receipt_image/delete`.
+    `get_receipt_image` / `receipt_image_transaction_ids` vẫn chỉ thấy ảnh sống.
+  - **Tauri**: thêm `MAX_LIST_ROWS = 100_000` cho `list_transactions`,
+    `list_pending`, `list_unclassified`, `search_transactions` (bỏ trần 500/200);
+    `SearchTxnInput` nhận `trashed`, `sort` (`date|amount`), `order`
+    (`desc|asc`), từ chối `merged` + `trashed` cùng lúc; thêm command
+    `restore_transaction` (kiểm tra giao dịch thuộc sổ hiện tại) và
+    `delete_receipt_image`; `save_receipt_image` nhận thêm `replace?: bool`.
+  - **TS/mock**: `SearchTxnInput` thêm 3 trường trên; `backend.ts` thêm
+    `restoreTransaction`, `deleteReceiptImage`, cờ `replace` cho
+    `saveReceiptImage`; `demoSearchTransactions` lọc theo `trashed` (có 1 dòng
+    mẫu trong Thùng rác), sort theo `|baseAmountMinor|` hoặc ngày với chiều
+    `asc/desc`, tie-break id.
+  - **UI `/transactions`**: tab *Giao dịch / Thùng rác*; chọn *Sắp xếp* (ngày /
+    số tiền) + *Thứ tự* (giảm/tăng dần); Thùng rác chỉ có nút *Khôi phục* (ẩn
+    gộp/nhân bản/sửa); nút *Nhân bản* mở `/add?from=<id>`; form sửa có mục *Ảnh
+    hóa đơn* (xem ẩn, thêm, đổi, xoá — có xác nhận, báo lỗi riêng, ảnh xem trước)
+    và ghi chú “Chi tiết hóa đơn được giữ nguyên”; xoá chuyển vào Thùng rác.
+  - **UI `/add` nhân bản**: đọc `?from=<id>` -> `getTransaction` ->
+    `duplicateDraft` (helper thuần `src/lib/txn-prefill.ts`, có test Node):
+    điền tài khoản, loại tiền, tỷ giá, số tiền, danh mục (chỉ nếu hợp lệ với
+    phân loại), ghi chú, phân loại, trường doanh nghiệp, details; ngày = hôm
+    nay, trạng thái = chờ duyệt, **không sao chép ảnh**; nếu tài khoản đích
+    không dùng được loại tiền gốc thì để trống số tiền; banner “Đang nhân bản
+    giao dịch” + link *Nhập mới từ đầu*; giao dịch nguồn được bỏ qua khi kiểm
+    tra trùng mềm. Các chỗ `listTransactions(200)` (kiểm tra trùng, gợi ý danh
+    mục, nhập nhiều tin) và `/pending` (500), `/transfer` (200) chuyển sang
+    `100_000`.
+  - **Kiểm chứng**: `xu-storage` **29/29** (thêm
+    `receipt_image_replacement_and_delete_keep_latest_live` — thay ảnh thất bại
+    giữ ảnh cũ, thay thành công đọc ảnh mới, xoá log 1 lần rồi idempotent;
+    `transaction_sort_trash_and_restore` — 4 tổ hợp sort/order với USD quy đổi,
+    xoá mềm -> Thùng rác -> khôi phục -> op log `create/delete/restore`, gộp
+    không vào Thùng rác, restore từ chối dòng đã gộp, `NotFound`; mở rộng
+    `import_fingerprint_dedup_and_undo` kiểm tra hoàn tác nhập + khôi phục lẻ),
+    `xu-analytics` **14/14**, `cargo check -p xu-windows --offline` và
+    `-p xu-cli --offline` pass, `cargo fmt -p xu-storage -p xu-windows -- --check`
+    sạch, `npm run check` 0 lỗi/0 cảnh báo, `npm run test:format` **9/9** (thêm
+    `tests/txn-prefill.test.mjs`), `npm run build` thành công. Xem trước
+    `vite preview` (mock, 1000px): `/transactions` có 2 tab, tab Thùng rác hiện
+    đúng 1 dòng mẫu + nút Khôi phục; sort số tiền giảm dần đưa NETFLIX USD
+    (-508.000 ₫ quy đổi) lên đầu, tăng dần đảo đúng thứ tự; `?edit=` hiện form
+    sửa có mục Ảnh hóa đơn; `/add?from=demo-txn-1` và `from=demo-txn-5` điền
+    đúng VND/USD + tỷ giá + danh mục + banner; `/pending` tải 2 dòng; không lỗi
+    console, không tràn ngang ở 1000px.
+  - **Artifact**: chưa build lại bản MSVC sau Phase 1 (artifact trong D35/D36
+    vẫn là bản `55548dd`; sẽ build + ghi hash ở Phase 7).
+  - **Chưa làm / còn hoãn (không tuyên bố hết khoảng trống)**: Phase 2–7
+    (chuyển khoản nâng cao, danh mục ẩn/màu/icon + rules, ngân sách scope,
+    backup gần đây/auto + DPAPI, app lock PIN/Windows Hello, build cuối) chưa
+    làm; sync/iOS hoãn tới khi có thiết bị thứ hai/Mac.
+
 ## Quyết định còn mở
 
 

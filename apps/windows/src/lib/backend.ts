@@ -165,6 +165,10 @@ export async function deleteTransaction(id: string): Promise<void> {
   return call<void>('delete_transaction', { id });
 }
 
+export async function restoreTransaction(id: string): Promise<void> {
+  return call<void>('restore_transaction', { id });
+}
+
 export async function setTransactionCategory(
   id: string,
   categoryId: string
@@ -394,17 +398,29 @@ export async function exportSourceFlow(input: {
   });
 }
 
-/** Compress and store the receipt photo next to its saved transaction. */
+/** Compress and store the receipt photo next to its saved transaction.
+ * `replace: true` replaces the existing photo atomically (old image is kept
+ * in history but hidden). */
 export async function saveReceiptImage(input: {
   transactionId: string;
   sourcePath: string;
+  replace?: boolean;
 }): Promise<{ width: number; height: number; byteSize: number }> {
-  return call<{ width: number; height: number; byteSize: number }>('save_receipt_image', input);
+  return call<{ width: number; height: number; byteSize: number }>('save_receipt_image', {
+    transactionId: input.transactionId,
+    sourcePath: input.sourcePath,
+    replace: input.replace ?? false
+  });
 }
 
 /** Data URL of the stored compressed receipt image, or null when none. */
 export async function readReceiptImage(transactionId: string): Promise<string | null> {
   return call<string | null>('read_receipt_image', { transactionId });
+}
+
+/** Soft-delete the stored receipt photo of a transaction. */
+export async function deleteReceiptImage(transactionId: string): Promise<number> {
+  return call<number>('delete_receipt_image', { transactionId });
 }
 
 export async function ocrStatus(): Promise<OcrStatusDto> {

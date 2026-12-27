@@ -15,6 +15,9 @@
   import { app, message } from '$lib/state.svelte';
   import type { CategoryDto, TxnDto } from '$lib/types';
 
+  /** Load the full pending/unclassified lists instead of capping at 500. */
+  const LIST_LIMIT = 100_000;
+
   let pending = $state<TxnDto[]>([]);
   let unclassified = $state<TxnDto[]>([]);
   let categories = $state<CategoryDto[]>([]);
@@ -29,8 +32,8 @@
     error = null;
     try {
       [pending, unclassified, categories] = await Promise.all([
-        listPending(500),
-        listUnclassified(500),
+        listPending(LIST_LIMIT),
+        listUnclassified(LIST_LIMIT),
         listCategories()
       ]);
       selected = selected.filter((id) => pending.some((txn) => txn.id === id));
