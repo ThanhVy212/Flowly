@@ -18,6 +18,8 @@ pub struct Category {
     pub sort_order: i64,
     pub icon: Option<String>,
     pub color: Option<String>,
+    /// Hidden categories stay in history/reports but are skipped by pickers.
+    pub is_hidden: bool,
 }
 
 impl Db {
@@ -85,6 +87,7 @@ impl Db {
             sort_order,
             icon: None,
             color: None,
+            is_hidden: false,
         };
         let hlc = self.next_hlc()?;
         let tx = self.conn().unchecked_transaction()?;
@@ -123,7 +126,8 @@ impl Db {
 
     pub fn list_categories(&self, ledger_id: Uuid) -> Result<Vec<Category>> {
         let mut stmt = self.conn().prepare(
-            "SELECT id, ledger_id, parent_id, name, kind, scope, sort_order, icon, color
+            "SELECT id, ledger_id, parent_id, name, kind, scope, sort_order, icon, color,
+                    is_hidden
              FROM categories WHERE ledger_id = ?1 AND deleted_at IS NULL
              ORDER BY kind, sort_order, name",
         )?;
@@ -135,7 +139,8 @@ impl Db {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, ledger_id, parent_id, name, kind, scope, sort_order, icon, color
+                "SELECT id, ledger_id, parent_id, name, kind, scope, sort_order, icon, color,
+                        is_hidden
                  FROM categories
                  WHERE ledger_id = ?1 AND name = ?2 AND deleted_at IS NULL
                  LIMIT 1",
@@ -299,7 +304,8 @@ impl Db {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, ledger_id, parent_id, name, kind, scope, sort_order, icon, color
+                "SELECT id, ledger_id, parent_id, name, kind, scope, sort_order, icon, color,
+                        is_hidden
                  FROM categories WHERE id = ?1 AND deleted_at IS NULL",
                 [id.to_string()],
                 map_category,
@@ -329,5 +335,6 @@ fn map_category(row: &rusqlite::Row<'_>) -> rusqlite::Result<Category> {
         sort_order: row.get("sort_order")?,
         icon: row.get("icon")?,
         color: row.get("color")?,
+        is_hidden: row.get::<_, i64>("is_hidden")? != 0,
     })
 }

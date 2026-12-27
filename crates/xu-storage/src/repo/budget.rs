@@ -22,6 +22,8 @@ pub struct Budget {
     pub limit_minor: i64,
     pub currency: String,
     pub rollover: bool,
+    /// `all` (default), `personal` or `business`.
+    pub scope: String,
 }
 
 #[derive(Clone, Debug)]
@@ -35,7 +37,7 @@ pub struct NewBudget {
 }
 
 const BUDGET_COLS: &str =
-    "id, ledger_id, category_id, period, start_date, limit_minor, currency, rollover";
+    "id, ledger_id, category_id, period, start_date, limit_minor, currency, rollover, scope";
 
 impl Db {
     pub fn create_budget(&self, ledger_id: Uuid, new: NewBudget) -> Result<Budget> {
@@ -58,14 +60,15 @@ impl Db {
             limit_minor: new.limit_minor,
             currency,
             rollover: new.rollover,
+            scope: "all".to_string(),
         };
         let hlc = self.next_hlc()?;
         let tx = self.conn().unchecked_transaction()?;
         tx.execute(
             "INSERT INTO budgets
                (id, ledger_id, category_id, period, start_date, limit_minor, currency,
-                rollover, created_at, updated_at, device_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+                rollover, scope, created_at, updated_at, device_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
             rusqlite::params![
                 budget.id.to_string(),
                 budget.ledger_id.to_string(),
@@ -75,6 +78,7 @@ impl Db {
                 budget.limit_minor,
                 budget.currency,
                 i64::from(budget.rollover),
+                budget.scope,
                 hlc.to_string(),
                 self.device_id(),
             ],
@@ -282,5 +286,6 @@ fn map_budget(row: &rusqlite::Row<'_>) -> rusqlite::Result<Budget> {
         limit_minor: row.get("limit_minor")?,
         currency: row.get("currency")?,
         rollover: row.get::<_, i64>("rollover")? != 0,
+        scope: row.get("scope")?,
     })
 }

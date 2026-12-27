@@ -1221,4 +1221,102 @@ mod tests {
         db.delete_recurring(rule.id).unwrap();
         assert!(db.get_recurring(rule.id).unwrap().is_none());
     }
+
+    fn seed_legacy_db(path: &std::path::Path, key_hex: &str, version: i64) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
+            .unwrap();
+        migrations::apply_until(&conn, version).unwrap();
+    }
+
+    #[test]
+    fn migration_v5_to_v6_snapshots_and_applies_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let key = generate_key_hex();
+        seed_legacy_db(&path, &key, 5);
+
+        let db = Db::open(&path, &key).unwrap();
+        assert_eq!(migrations::current_version(db.conn()).unwrap(), 6);
+
+        let ledger = ledger(&db);
+        let categories = db.list_categories(ledger).unwrap();
+        assert!(categories.iter().all(|category| !category.is_hidden));
+        let budget = db
+            .create_budget(
+                ledger,
+                NewBudget {
+                    category_id: None,
+                    period: "monthly".into(),
+                    start_date: "2026-12-01".into(),
+                    limit_minor: 1_000_000,
+                    currency: "VND".into(),
+                    rollover: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(budget.scope, "all");
+        let transfer_columns: Vec<(String, String)> = db
+            .conn()
+            .prepare("SELECT name, dflt_value FROM pragma_table_info('transfer_groups') WHERE name IN ('kind', 'count_in_report') ORDER BY name")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            transfer_columns,
+            vec![
+                ("count_in_report".to_string(), "0".to_string()),
+                ("kind".to_string(), "'internal'".to_string()),
+            ]
+        );
+
+        let backup_dir = dir.path().join("backups");
+        let snapshots: Vec<_> = std::fs::read_dir(&backup_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                name.starts_with("pre-migrate-v5-to-v6-") && name.ends_with(".db")
+            })
+            .collect();
+        assert_eq!(snapshots.len(), 1, "one pre-migration snapshot");
+        let snapshot = rusqlite::Connection::open(&snapshots[0]).unwrap();
+        snapshot
+            .execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+            .unwrap();
+        assert_eq!(migrations::current_version(&snapshot).unwrap(), 5);
+    }
+
+    #[test]
+    fn failed_pre_migration_snapshot_keeps_schema_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let key = generate_key_hex();
+        seed_legacy_db(&path, &key, 5);
+        // A regular file where the `backups` directory should be makes the
+        // snapshot fail before any migration runs.
+        std::fs::write(dir.path().join("backups"), b"not a directory").unwrap();
+
+        let error = Db::open(&path, &key).err().expect("open must fail");
+        assert!(
+            error.to_string().contains("backup"),
+            "unexpected error: {error}"
+        );
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+            .unwrap();
+        assert_eq!(migrations::current_version(&conn).unwrap(), 5);
+        let has_hidden: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('categories') WHERE name = 'is_hidden'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_hidden, 0, "schema v6 must not be applied");
+    }
 }

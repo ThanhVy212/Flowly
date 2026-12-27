@@ -9,6 +9,9 @@ pub enum StorageError {
     #[error("domain error: {0}")]
     Domain(#[from] xu_domain::Error),
 
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+
     #[error("invalid database key: expected 64 hex characters (32 bytes)")]
     InvalidKey,
 

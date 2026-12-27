@@ -868,6 +868,37 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   DPAPI / app lock, biểu đồ, PDF/MoMo, OCR batch, mục tiêu & công nợ UI,
   tag & luật phân loại UI, sync/iOS (chờ thiết bị thứ hai/Mac).
 
+## Đợt “hoàn thiện các khoảng trống” - Phase 0 (schema v6 + pre-migration snapshot)
+
+- **D36 - Schema v6** (`docs/schema-v6.sql`, `SCHEMA_VERSION = 6`, `migrations::latest_version()` = 6):
+  - `categories.is_hidden INTEGER NOT NULL DEFAULT 0 CHECK (...)` - ẩn khỏi picker,
+    lịch sử/báo cáo vẫn giữ tên; `Category`/`CategoryDto` có `isHidden`.
+  - `budgets.scope TEXT NOT NULL DEFAULT 'all' CHECK ('all','personal','business')`
+    - dữ liệu cũ mặc định `all`; `Budget.scope` đọc/ghi, `NewBudget` giữ nguyên 6
+    field và tạo mới với `all` (UI chọn scope ở Phase 4).
+  - `transfer_groups.kind` (mặc định `internal`, 6 giá trị:
+    `internal`, `credit_card_payment`, `wallet_topup`, `wallet_withdraw`,
+    `savings_deposit`, `savings_withdraw`) và `transfer_groups.count_in_report`
+    (mặc định `0`); chưa có struct Rust, dùng ở Phase 2.
+  - Không ghi đè dữ liệu cũ, không đổi hành vi báo cáo hiện tại.
+- **Snapshot trước migration**: trong `Db::init` (sau kiểm tra key/PRAGMA/WAL,
+  trước `migrations::apply`), khi `0 < user_version < latest_version` và mở file
+  (không áp dụng in-memory): backup bằng `rusqlite::backup::Backup` sang file tạm
+  trong `<thư mục DB>/backups/`, đặt cùng `PRAGMA key`, chuyển `journal_mode=DELETE`
+  để bản snapshot tự đứng một mình, verify mở lại + `user_version == from`
+  (và `cipher_version` khi bật `sqlcipher`), `sync_all`, rồi đổi tên thành
+  `pre-migrate-v{from}-to-v{to}-{stamp}.db` (thêm `-1`, `-2`... nếu trùng).
+  Bất kỳ lỗi nào (kể cả không tạo được thư mục `backups`) thì xoá file tạm và
+  trả lỗi, **không chạy migration**; DB giữ nguyên `user_version`.
+- **Rusqlite**: bật feature `backup` ở workspace (`Cargo.toml`).
+- **Kiểm chứng**: thêm test `migration_v5_to_v6_snapshots_and_applies_defaults`
+  (tạo DB v5 bằng `migrations::apply_until(_, 5)`, mở qua `Db::open`, kiểm tra
+  default cột mới, snapshot tồn tại và vẫn `user_version = 5`) và
+  `failed_pre_migration_snapshot_keeps_schema_untouched` (chặn thư mục `backups`
+  bằng file thường -> `Db::open` lỗi, schema vẫn v5, không có `is_hidden`).
+  `xu-storage` **27/27**, `xu-analytics` **14/14**, `cargo check -p xu-windows
+  --offline` pass, `npm run check` 0 lỗi/0 cảnh báo.
+
 ## Quyết định còn mở
 
 

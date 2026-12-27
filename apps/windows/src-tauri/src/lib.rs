@@ -257,6 +257,7 @@ struct CategoryDto {
     parent_id: Option<String>,
     scope: Option<String>,
     sort_order: i64,
+    is_hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -721,6 +722,7 @@ fn list_categories(state: State<'_, AppState>) -> std::result::Result<Vec<Catego
                 parent_id: category.parent_id.map(|id| id.to_string()),
                 scope: category.scope,
                 sort_order: category.sort_order,
+                is_hidden: category.is_hidden,
             })
             .collect())
     })
@@ -1763,6 +1765,7 @@ fn category_dto(category: xu_storage::Category) -> CategoryDto {
         parent_id: category.parent_id.map(|id| id.to_string()),
         scope: category.scope,
         sort_order: category.sort_order,
+        is_hidden: category.is_hidden,
     }
 }
 

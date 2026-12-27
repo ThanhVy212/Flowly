@@ -54,17 +54,18 @@ const accounts: AccountDto[] = [
 ];
 
 const categories: CategoryDto[] = [
-  { id: 'cat-food', name: 'Ăn uống', kind: 'expense', parentId: null, scope: null, sortOrder: 10 },
-  { id: 'cat-market', name: 'Đi chợ', kind: 'expense', parentId: 'cat-food', scope: null, sortOrder: 20 },
-  { id: 'cat-taxi', name: 'Grab/Taxi', kind: 'expense', parentId: null, scope: null, sortOrder: 30 },
-  { id: 'cat-bill', name: 'Hoá đơn', kind: 'expense', parentId: null, scope: null, sortOrder: 40 },
+  { id: 'cat-food', name: 'Ăn uống', kind: 'expense', parentId: null, scope: null, sortOrder: 10, isHidden: false },
+  { id: 'cat-market', name: 'Đi chợ', kind: 'expense', parentId: 'cat-food', scope: null, sortOrder: 20, isHidden: false },
+  { id: 'cat-taxi', name: 'Grab/Taxi', kind: 'expense', parentId: null, scope: null, sortOrder: 30, isHidden: false },
+  { id: 'cat-bill', name: 'Hoá đơn', kind: 'expense', parentId: null, scope: null, sortOrder: 40, isHidden: false },
   {
     id: 'cat-equipment',
     name: 'Thiết bị, dụng cụ',
     kind: 'expense',
     parentId: null,
     scope: 'business',
-    sortOrder: 50
+    sortOrder: 50,
+    isHidden: false
   },
   {
     id: 'cat-advance',
@@ -72,9 +73,10 @@ const categories: CategoryDto[] = [
     kind: 'expense',
     parentId: null,
     scope: 'business',
-    sortOrder: 60
+    sortOrder: 60,
+    isHidden: false
   },
-  { id: 'cat-salary', name: 'Lương', kind: 'income', parentId: null, scope: null, sortOrder: 70 }
+  { id: 'cat-salary', name: 'Lương', kind: 'income', parentId: null, scope: null, sortOrder: 70, isHidden: false }
 ];
 
 const txns: TxnDto[] = [
@@ -267,7 +269,7 @@ export function demoStatus(): StatusDto {
     ledgerName: 'Cá nhân',
     deviceId: 'demo-device',
     cipher: '4.21.0 community',
-    schemaVersion: 5,
+    schemaVersion: 6,
     pendingCount: 1,
     backupStale: true,
     lastBackupAt: null

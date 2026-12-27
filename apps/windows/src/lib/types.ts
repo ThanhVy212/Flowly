@@ -102,6 +102,7 @@ export interface CategoryDto {
   parentId: string | null;
   scope: 'personal' | 'business' | null;
   sortOrder: number;
+  isHidden: boolean;
 }
 
 export interface StatusDto {

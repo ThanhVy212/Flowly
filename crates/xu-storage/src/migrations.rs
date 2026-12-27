@@ -10,9 +10,21 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../../../docs/schema-v3.sql")),
     (4, include_str!("../../../docs/schema-v4.sql")),
     (5, include_str!("../../../docs/schema-v5.sql")),
+    (6, include_str!("../../../docs/schema-v6.sql")),
 ];
 
+/// Highest schema version known to this build.
+pub fn latest_version() -> i64 {
+    MIGRATIONS.last().map(|(version, _)| *version).unwrap_or(0)
+}
+
 pub fn apply(conn: &Connection) -> Result<()> {
+    apply_until(conn, i64::MAX)
+}
+
+/// Apply pending migrations up to `max_version` (inclusive). Used by tests to
+/// build a database at an older schema version for migration coverage.
+pub(crate) fn apply_until(conn: &Connection, max_version: i64) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
            version INTEGER PRIMARY KEY,
@@ -21,6 +33,9 @@ pub fn apply(conn: &Connection) -> Result<()> {
     )?;
 
     for (version, sql) in MIGRATIONS {
+        if *version > max_version {
+            break;
+        }
         let applied: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
             [version],
