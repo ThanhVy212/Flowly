@@ -105,6 +105,78 @@ impl Db {
         Ok(account)
     }
 
+    /// Edit the user-managed metadata of an account. Currency is immutable
+    /// (changing it would silently re-label every stored transaction).
+    pub fn update_account(
+        &self,
+        id: Uuid,
+        name: &str,
+        account_type: AccountType,
+        opening_balance_minor: i64,
+        opening_date: &str,
+        institution: Option<String>,
+        last4: Option<String>,
+    ) -> Result<Account> {
+        let existing = self
+            .get_account(id)?
+            .filter(|account| account.deleted_at.is_none())
+            .ok_or_else(|| StorageError::NotFound(format!("account {id}")))?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StorageError::Other("tên tài khoản không được rỗng".into()));
+        }
+        let opening_date = xu_domain::timeutil::date_to_string(parse_date(opening_date)?);
+        let institution = institution.filter(|value| !value.trim().is_empty());
+        let last4 = last4.filter(|value| !value.trim().is_empty());
+        let hlc = self.next_hlc()?;
+        let updated_at = hlc.to_string();
+        let tx = self.conn().unchecked_transaction()?;
+        tx.execute(
+            "UPDATE accounts
+             SET name = ?1, type = ?2, opening_balance_minor = ?3, opening_date = ?4,
+                 institution = ?5, last4 = ?6, updated_at = ?7, device_id = ?8
+             WHERE id = ?9 AND deleted_at IS NULL",
+            rusqlite::params![
+                name,
+                account_type.as_str(),
+                opening_balance_minor,
+                opening_date,
+                institution,
+                last4,
+                updated_at,
+                self.device_id(),
+                id.to_string(),
+            ],
+        )?;
+        self.append_op(
+            &tx,
+            existing.ledger_id,
+            &hlc,
+            "account",
+            id,
+            "patch",
+            &serde_json::json!({
+                "name": name,
+                "type": account_type.as_str(),
+                "opening_balance_minor": opening_balance_minor,
+                "opening_date": opening_date,
+                "institution": institution,
+                "last4": last4,
+            }),
+        )?;
+        tx.commit()?;
+        let mut account = existing;
+        account.name = name.to_string();
+        account.account_type = account_type;
+        account.opening_balance_minor = opening_balance_minor;
+        account.opening_date = opening_date;
+        account.institution = institution;
+        account.last4 = last4;
+        account.updated_at = updated_at;
+        account.device_id = self.device_id().to_string();
+        Ok(account)
+    }
+
     pub fn get_account(&self, id: Uuid) -> Result<Option<Account>> {
         let sql = format!("SELECT {ACCOUNT_COLS} FROM accounts WHERE id = ?1");
         Ok(self

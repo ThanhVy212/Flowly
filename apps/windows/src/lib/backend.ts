@@ -6,16 +6,24 @@ import * as demo from './mock';
 import type {
   AccountDto,
   BackupInfoDto,
+  BudgetProgressDto,
   BusinessReportDto,
   CategoryDto,
   CheckpointDriftDto,
   FlowPeriodKind,
   FxRateDto,
+  ImportBatchDto,
   ImportPreviewDto,
   ImportReportDto,
   OcrInstallProgressDto,
   OcrStatusDto,
+  PostRecurringDto,
+  RecurringDto,
+  RestoreResultDto,
+  SaveBudgetInput,
   SaveProfileInput,
+  SaveRecurringInput,
+  SearchTxnInput,
   StatementHeadDto,
   NotificationBatchItemDto,
   ParsedNotificationDto,
@@ -24,7 +32,11 @@ import type {
   StatusDto,
   SummaryDto,
   TransactionDetails,
+  TransferInput,
   TxnDto,
+  TxnPageDto,
+  UpdateAccountInput,
+  UpdateTxnInput,
   WeeklyReportReminderDto,
   YearComparisonDto
 } from './types';
@@ -243,6 +255,143 @@ export async function createBackup(input: {
 
 export async function readReceipt(path: string): Promise<ReceiptFieldsDto> {
   return call<ReceiptFieldsDto>('read_receipt', { path });
+}
+
+// ---------------------------------------------------------------------------
+// Transaction search/edit, transfers, catalogue/accounts, budgets, recurring,
+// import history, backup verification/restore, personal CSV export
+// ---------------------------------------------------------------------------
+
+export async function searchTransactions(query: SearchTxnInput = {}): Promise<TxnPageDto> {
+  if (!isTauri) return demo.demoSearchTransactions(query);
+  return call<TxnPageDto>('search_transactions', { query });
+}
+
+export async function getTransaction(id: string): Promise<TxnDto> {
+  if (!isTauri) return demo.demoTransaction(id);
+  return call<TxnDto>('get_transaction', { id });
+}
+
+export async function updateTransaction(input: UpdateTxnInput): Promise<TxnDto> {
+  return call<TxnDto>('update_transaction', { input });
+}
+
+export async function mergeTransactions(survivorId: string, mergedId: string): Promise<void> {
+  return call<void>('merge_transactions', { survivorId, mergedId });
+}
+
+export async function unmergeTransaction(mergedId: string): Promise<void> {
+  return call<void>('unmerge_transaction', { mergedId });
+}
+
+export async function createTransfer(input: TransferInput): Promise<TxnDto[]> {
+  return call<TxnDto[]>('create_transfer', { input });
+}
+
+export async function unlinkTransfer(id: string): Promise<number> {
+  return call<number>('unlink_transfer', { id });
+}
+
+export async function addCategory(input: {
+  name: string;
+  kind: string;
+  parentId?: string;
+  scope?: 'shared' | 'personal' | 'business';
+}): Promise<CategoryDto> {
+  return call<CategoryDto>('add_category', input);
+}
+
+export async function updateCategory(input: {
+  id: string;
+  name: string;
+  kind: string;
+  parentId?: string;
+  scope?: 'shared' | 'personal' | 'business';
+}): Promise<CategoryDto> {
+  return call<CategoryDto>('update_category', input);
+}
+
+export async function deleteCategory(id: string): Promise<void> {
+  return call<void>('delete_category', { id });
+}
+
+export async function updateAccount(input: UpdateAccountInput): Promise<AccountDto> {
+  return call<AccountDto>('update_account', { input });
+}
+
+export async function archiveAccount(id: string, archived: boolean): Promise<void> {
+  return call<void>('archive_account', { id, archived });
+}
+
+export async function listBudgets(month?: string): Promise<BudgetProgressDto[]> {
+  if (!isTauri) return demo.demoBudgets(month);
+  return call<BudgetProgressDto[]>('list_budgets', { month: month || null });
+}
+
+export async function saveBudget(input: SaveBudgetInput): Promise<void> {
+  return call<void>('save_budget', { input });
+}
+
+export async function deleteBudget(id: string): Promise<void> {
+  return call<void>('delete_budget', { id });
+}
+
+export async function listRecurring(): Promise<RecurringDto[]> {
+  if (!isTauri) return demo.demoRecurring();
+  return call<RecurringDto[]>('list_recurring');
+}
+
+export async function saveRecurring(input: SaveRecurringInput): Promise<void> {
+  return call<void>('save_recurring', { input });
+}
+
+export async function setRecurringStatus(id: string, status: string): Promise<void> {
+  return call<void>('set_recurring_status', { id, status });
+}
+
+export async function deleteRecurring(id: string): Promise<void> {
+  return call<void>('delete_recurring', { id });
+}
+
+export async function postDueRecurring(today?: string): Promise<PostRecurringDto> {
+  return call<PostRecurringDto>('post_due_recurring', { today: today ?? null });
+}
+
+export async function listImportBatches(limit = 50): Promise<ImportBatchDto[]> {
+  if (!isTauri) return demo.demoImportBatches();
+  return call<ImportBatchDto[]>('import_batches', { limit });
+}
+
+export async function undoImport(id: string): Promise<number> {
+  return call<number>('undo_import', { id });
+}
+
+export async function verifyBackup(input: {
+  file: string;
+  password: string;
+}): Promise<BackupInfoDto> {
+  if (!isTauri) return demo.demoBackupInfo();
+  return call<BackupInfoDto>('verify_backup', input);
+}
+
+export async function restoreBackup(input: {
+  file: string;
+  password: string;
+}): Promise<RestoreResultDto> {
+  return call<RestoreResultDto>('restore_backup', input);
+}
+
+export async function exportSourceFlow(input: {
+  period: FlowPeriodKind;
+  anchor?: string;
+  file: string;
+}): Promise<string> {
+  if (!isTauri) throw new BackendUnavailable();
+  return call<string>('export_source_flow', {
+    period: input.period,
+    anchor: input.anchor ?? null,
+    file: input.file
+  });
 }
 
 /** Compress and store the receipt photo next to its saved transaction. */

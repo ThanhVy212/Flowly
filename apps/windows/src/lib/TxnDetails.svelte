@@ -56,7 +56,7 @@
   let fields = $derived(details?.fields ?? []);
   let rawText = $derived(showRaw ? (details?.rawText?.trim() ?? '') : '');
   let hasDetails = $derived(
-    Boolean(details && (items.length > 0 || fields.length > 0 || rawText))
+    Boolean(details && (items.length > 0 || fields.length > 0 || rawText || details.source))
   );
   let kindLabel = $derived(
     (details?.kind && kindLabels[details.kind]) || 'Chi tiết giao dịch'
@@ -65,19 +65,20 @@
   let hasItemDiscount = $derived(items.some((item) => item.discountMinor != null));
   let summaryText = $derived(
     [
-      kindLabel,
+      hasDetails ? kindLabel : null,
       items.length > 0 ? `${items.length} khoản` : null,
-      fields.length > 0 ? `${fields.length} mục` : null
+      fields.length > 0 ? `${fields.length} mục` : null,
+      transactionId && hasReceiptImage ? 'Ảnh hóa đơn' : null
     ]
       .filter(Boolean)
       .join(' · ')
   );
 </script>
 
-{#if hasDetails && details}
+{#if (details && hasDetails) || (transactionId && hasReceiptImage)}
   <details class="txn-details" {open}>
-    <summary>{summaryText}</summary>
-    {#if details.source}
+    <summary>{summaryText || 'Chi tiết giao dịch'}</summary>
+    {#if details?.source}
       <div class="detail-source muted">Nguồn: {details.source}</div>
     {/if}
     {#if transactionId && hasReceiptImage}
@@ -97,68 +98,70 @@
         {/if}
       </div>
     {/if}
-    {#if fields.length > 0}
-      <dl class="detail-fields">
-        {#each fields as field, index (index)}
-          <dt>{field.label}</dt>
-          <dd>{field.value}</dd>
-        {/each}
-      </dl>
-    {/if}
-    {#if items.length > 0}
-      <div class="detail-items">
-        <table>
-          <thead>
-            <tr>
-              <th>Khoản chi / mặt hàng</th>
-              <th class="num">SL</th>
-              <th class="num">Đơn giá</th>
-              {#if hasItemVat}<th class="num">VAT</th>{/if}
-              {#if hasItemDiscount}<th class="num">Giảm giá</th>{/if}
-              <th class="num">Thành tiền</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each items as item, index (index)}
+    {#if details && hasDetails}
+      {#if fields.length > 0}
+        <dl class="detail-fields">
+          {#each fields as field, index (index)}
+            <dt>{field.label}</dt>
+            <dd>{field.value}</dd>
+          {/each}
+        </dl>
+      {/if}
+      {#if items.length > 0}
+        <div class="detail-items">
+          <table>
+            <thead>
               <tr>
-                <td>
-                  {item.name || '(không rõ tên)'}
-                  {#if item.raw}
-                    <div class="item-raw">{item.raw}</div>
-                  {/if}
-                </td>
-                <td class="num">{item.quantity ?? '—'}</td>
-                <td class="num">
-                  {item.unitPriceMinor != null
-                    ? formatMoney(item.unitPriceMinor, currency)
-                    : '—'}
-                </td>
-                {#if hasItemVat}
-                  <td class="num">
-                    {#if item.vatRate || item.vatMinor != null}
-                      {#if item.vatRate}{item.vatRate}{/if}{#if item.vatRate && item.vatMinor != null} · {/if}{#if item.vatMinor != null}{formatMoney(item.vatMinor, currency)}{/if}
-                    {:else}—{/if}
-                  </td>
-                {/if}
-                {#if hasItemDiscount}
-                  <td class="num">
-                    {item.discountMinor != null ? formatMoney(item.discountMinor, currency) : '—'}
-                  </td>
-                {/if}
-                <td class="num">
-                  {item.amountMinor != null ? formatMoney(item.amountMinor, currency) : '—'}
-                </td>
+                <th>Khoản chi / mặt hàng</th>
+                <th class="num">SL</th>
+                <th class="num">Đơn giá</th>
+                {#if hasItemVat}<th class="num">VAT</th>{/if}
+                {#if hasItemDiscount}<th class="num">Giảm giá</th>{/if}
+                <th class="num">Thành tiền</th>
               </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    {/if}
-    {#if rawText}
-      <details class="raw-text" open={items.length === 0 && fields.length === 0}>
-        <summary>Nội dung gốc</summary>
-        <pre>{rawText}</pre>
-      </details>
+            </thead>
+            <tbody>
+              {#each items as item, index (index)}
+                <tr>
+                  <td>
+                    {item.name || '(không rõ tên)'}
+                    {#if item.raw}
+                      <div class="item-raw">{item.raw}</div>
+                    {/if}
+                  </td>
+                  <td class="num">{item.quantity ?? '—'}</td>
+                  <td class="num">
+                    {item.unitPriceMinor != null
+                      ? formatMoney(item.unitPriceMinor, currency)
+                      : '—'}
+                  </td>
+                  {#if hasItemVat}
+                    <td class="num">
+                      {#if item.vatRate || item.vatMinor != null}
+                        {#if item.vatRate}{item.vatRate}{/if}{#if item.vatRate && item.vatMinor != null} · {/if}{#if item.vatMinor != null}{formatMoney(item.vatMinor, currency)}{/if}
+                      {:else}—{/if}
+                    </td>
+                  {/if}
+                  {#if hasItemDiscount}
+                    <td class="num">
+                      {item.discountMinor != null ? formatMoney(item.discountMinor, currency) : '—'}
+                    </td>
+                  {/if}
+                  <td class="num">
+                    {item.amountMinor != null ? formatMoney(item.amountMinor, currency) : '—'}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      {#if rawText}
+        <details class="raw-text" open={items.length === 0 && fields.length === 0}>
+          <summary>Nội dung gốc</summary>
+          <pre>{rawText}</pre>
+        </details>
+      {/if}
     {/if}
   </details>
 {/if}

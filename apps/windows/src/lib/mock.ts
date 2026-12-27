@@ -1,16 +1,22 @@
 import { formatMoney, todayIso } from './format';
 import type {
   AccountDto,
+  BackupInfoDto,
+  BudgetProgressDto,
   BusinessReportDto,
   CategoryDto,
   CheckpointDriftDto,
   FlowPeriodKind,
+  ImportBatchDto,
+  RecurringDto,
+  SearchTxnInput,
   SourceFlowReportDto,
   SourceFlowPointDto,
   SourceFlowTransactionDto,
   StatusDto,
   SummaryDto,
   TxnDto,
+  TxnPageDto,
   WeeklyReportReminderDto,
   YearComparisonDto
 } from './types';
@@ -25,6 +31,10 @@ const accounts: AccountDto[] = [
     accountType: 'bank',
     currency: 'VND',
     openingMinor: 1_500_000,
+    openingDate: '2026-01-01',
+    institution: 'MB Bank',
+    last4: '1234',
+    archived: false,
     balanceMinor: 1_255_000,
     pendingCount: 1
   },
@@ -34,31 +44,37 @@ const accounts: AccountDto[] = [
     accountType: 'ewallet',
     currency: 'VND',
     openingMinor: 0,
+    openingDate: '2026-01-01',
+    institution: null,
+    last4: null,
+    archived: false,
     balanceMinor: 200_000,
     pendingCount: 0
   }
 ];
 
 const categories: CategoryDto[] = [
-  { id: 'cat-food', name: 'Ăn uống', kind: 'expense', parentId: null, scope: null },
-  { id: 'cat-market', name: 'Đi chợ', kind: 'expense', parentId: 'cat-food', scope: null },
-  { id: 'cat-taxi', name: 'Grab/Taxi', kind: 'expense', parentId: null, scope: null },
-  { id: 'cat-bill', name: 'Hoá đơn', kind: 'expense', parentId: null, scope: null },
+  { id: 'cat-food', name: 'Ăn uống', kind: 'expense', parentId: null, scope: null, sortOrder: 10 },
+  { id: 'cat-market', name: 'Đi chợ', kind: 'expense', parentId: 'cat-food', scope: null, sortOrder: 20 },
+  { id: 'cat-taxi', name: 'Grab/Taxi', kind: 'expense', parentId: null, scope: null, sortOrder: 30 },
+  { id: 'cat-bill', name: 'Hoá đơn', kind: 'expense', parentId: null, scope: null, sortOrder: 40 },
   {
     id: 'cat-equipment',
     name: 'Thiết bị, dụng cụ',
     kind: 'expense',
     parentId: null,
-    scope: 'business'
+    scope: 'business',
+    sortOrder: 50
   },
   {
     id: 'cat-advance',
     name: 'Ứng lương nhân viên',
     kind: 'expense',
     parentId: null,
-    scope: 'business'
+    scope: 'business',
+    sortOrder: 60
   },
-  { id: 'cat-salary', name: 'Lương', kind: 'income', parentId: null, scope: null }
+  { id: 'cat-salary', name: 'Lương', kind: 'income', parentId: null, scope: null, sortOrder: 70 }
 ];
 
 const txns: TxnDto[] = [
@@ -251,7 +267,7 @@ export function demoStatus(): StatusDto {
     ledgerName: 'Cá nhân',
     deviceId: 'demo-device',
     cipher: '4.21.0 community',
-    schemaVersion: 3,
+    schemaVersion: 5,
     pendingCount: 1,
     backupStale: true,
     lastBackupAt: null
@@ -770,4 +786,167 @@ export function demoAckWeeklyReport(today?: string): WeeklyReportReminderDto {
   const reminder = demoWeeklyReportReminder(today);
   demoAckedWeekKey = reminder.weekKey;
   return demoWeeklyReportReminder(today);
+}
+
+// ---------------------------------------------------------------------------
+// Preview data for transaction search, budgets, recurring, import history
+// ---------------------------------------------------------------------------
+
+export function demoTransaction(id: string): TxnDto {
+  const found = txns.find((txn) => txn.id === id);
+  if (!found) throw new Error('Không tìm thấy giao dịch trong dữ liệu mẫu.');
+  return found;
+}
+
+export function demoSearchTransactions(query: SearchTxnInput = {}): TxnPageDto {
+  if (query.merged) return { rows: [], total: 0 };
+  const categoryName = query.categoryId
+    ? categories.find((category) => category.id === query.categoryId)?.name
+    : undefined;
+  const text = (query.text ?? '').trim().toLocaleLowerCase('vi');
+  const matched = txns.filter((txn) => {
+    if (query.status && txn.status !== query.status) return false;
+    if (query.accountId && txn.accountId !== query.accountId) return false;
+    if (categoryName && txn.category !== categoryName) return false;
+    if (query.uncategorized && !(txn.status === 'confirmed' && txn.amountMinor < 0 && !txn.category))
+      return false;
+    if (query.scope && txn.scope !== query.scope) return false;
+    if (query.fromDate && txn.occurredDate < query.fromDate) return false;
+    if (query.toDate && txn.occurredDate > query.toDate) return false;
+    if (query.hasImage && !txn.hasReceiptImage) return false;
+    if (text) {
+      const haystack = [
+        txn.note ?? '',
+        txn.businessParty ?? '',
+        txn.invoiceNumber ?? '',
+        txn.category ?? '',
+        txn.accountName
+      ]
+        .join(' ')
+        .toLocaleLowerCase('vi');
+      if (!haystack.includes(text)) return false;
+    }
+    return true;
+  });
+  const offset = Math.max(0, query.offset ?? 0);
+  const limit = Math.max(1, query.limit ?? 25);
+  return { rows: matched.slice(offset, offset + limit), total: matched.length };
+}
+
+export function demoBudgets(month?: string): BudgetProgressDto[] {
+  const label = month || todayIso().slice(0, 7);
+  const start = `${label}-01`;
+  const rows: Array<{
+    id: string;
+    categoryId: string | null;
+    name: string;
+    limitMinor: number;
+    spentMinor: number;
+    forecastMinor: number;
+    byCategory: BudgetProgressDto['byCategory'];
+  }> = [
+    {
+      id: 'demo-budget-total',
+      categoryId: null,
+      name: 'Tổng chi tiêu',
+      limitMinor: 6_000_000,
+      spentMinor: 2_795_000,
+      forecastMinor: 4_500_000,
+      byCategory: [
+        { categoryId: 'cat-food', name: 'Ăn uống', spentMinor: 1_040_000, transactionCount: 3 },
+        { categoryId: 'cat-taxi', name: 'Grab/Taxi', spentMinor: 495_000, transactionCount: 4 },
+        { categoryId: 'cat-bill', name: 'Hoá đơn', spentMinor: 1_260_000, transactionCount: 2 }
+      ]
+    },
+    {
+      id: 'demo-budget-food',
+      categoryId: 'cat-food',
+      name: 'Ăn uống',
+      limitMinor: 3_000_000,
+      spentMinor: 1_040_000,
+      forecastMinor: 1_500_000,
+      byCategory: [
+        { categoryId: 'cat-market', name: 'Đi chợ', spentMinor: 780_000, transactionCount: 2 },
+        { categoryId: 'cat-food', name: 'Ăn uống', spentMinor: 260_000, transactionCount: 1 }
+      ]
+    }
+  ];
+  return rows.map((row) => {
+    const remainingMinor = row.limitMinor - row.spentMinor;
+    return {
+      budgetId: row.id,
+      categoryId: row.categoryId,
+      categoryName: row.name,
+      startDate: start,
+      month: label,
+      limitMinor: row.limitMinor,
+      spentMinor: row.spentMinor,
+      remainingMinor,
+      percent: Math.round((row.spentMinor / row.limitMinor) * 100),
+      overBudget: remainingMinor < 0,
+      rollover: false,
+      recurringForecastMinor: row.forecastMinor,
+      projectedMinor: row.spentMinor + row.forecastMinor,
+      byCategory: row.byCategory
+    };
+  });
+}
+
+export function demoRecurring(): RecurringDto[] {
+  const today = todayIso();
+  return [
+    {
+      id: 'demo-recurring-rent',
+      name: 'Tiền nhà',
+      accountId: 'demo-mb',
+      accountName: 'MB Bank',
+      categoryId: 'cat-bill',
+      categoryName: 'Hoá đơn',
+      amountMinor: -4_500_000,
+      currency: 'VND',
+      rrule: 'FREQ=MONTHLY;INTERVAL=1',
+      nextDue: today,
+      status: 'active',
+      due: true
+    },
+    {
+      id: 'demo-recurring-netflix',
+      name: 'Netflix',
+      accountId: 'demo-mb',
+      accountName: 'MB Bank',
+      categoryId: 'cat-bill',
+      categoryName: 'Hoá đơn',
+      amountMinor: -254_000,
+      currency: 'VND',
+      rrule: 'FREQ=MONTHLY;INTERVAL=1',
+      nextDue: localIso(addDays(parseLocalIso(today), 5)),
+      status: 'paused',
+      due: false
+    }
+  ];
+}
+
+export function demoImportBatches(): ImportBatchDto[] {
+  return [
+    {
+      id: 'demo-batch-1',
+      accountId: 'demo-mb',
+      source: 'csv',
+      fileName: 'sao-ke-mb-2026-12.csv',
+      rowCount: 12,
+      status: 'completed',
+      error: null,
+      importedAt: `${todayIso()}T08:30:00Z`,
+      liveCount: 12
+    }
+  ];
+}
+
+export function demoBackupInfo(): BackupInfoDto {
+  return {
+    createdAt: `${todayIso()}T09:00:00Z`,
+    transactionCount: 5,
+    pendingCount: 1,
+    totalsMinor: [['VND', 1_455_000]]
+  };
 }

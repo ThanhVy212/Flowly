@@ -22,9 +22,29 @@
       icon: '<rect x="3.5" y="3.5" width="17" height="17" rx="4.2"/><path d="M12 8.5v7M8.5 12h7"/>'
     },
     {
+      href: '/transactions',
+      label: 'Giao dịch',
+      icon: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.1"/><circle cx="4.5" cy="12" r="1.1"/><circle cx="4.5" cy="18" r="1.1"/>'
+    },
+    {
       href: '/pending',
       label: 'Duyệt & phân loại',
       icon: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.6V12l3 1.8"/>'
+    },
+    {
+      href: '/transfer',
+      label: 'Chuyển khoản',
+      icon: '<path d="M4 8h14M14.5 4.5 18 8l-3.5 3.5"/><path d="M20 16H6M9.5 12.5 6 16l3.5 3.5"/>'
+    },
+    {
+      href: '/budgets',
+      label: 'Ngân sách',
+      icon: '<rect x="3.5" y="6" width="17" height="13" rx="3"/><path d="M3.5 10.5h17"/><path d="M16.5 15.2h.01"/>'
+    },
+    {
+      href: '/recurring',
+      label: 'Định kỳ',
+      icon: '<path d="M17 2.8 20.5 6.3 17 9.8"/><path d="M3.8 11V9.2a3 3 0 0 1 3-3h13.5"/><path d="M7 21.2 3.5 17.7 7 14.2"/><path d="M20.2 13v1.8a3 3 0 0 1-3 3H3.7"/>'
     },
     {
       href: '/report',
@@ -35,6 +55,11 @@
       href: '/import',
       label: 'Nhập sao kê',
       icon: '<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4"/><path d="M12 11v6"/><path d="M9.5 14.5 12 17l2.5-2.5"/>'
+    },
+    {
+      href: '/manage',
+      label: 'Quản lý',
+      icon: '<path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2.3"/><circle cx="8.5" cy="17" r="2.3"/>'
     },
     {
       href: '/settings',

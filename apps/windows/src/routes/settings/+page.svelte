@@ -1,7 +1,22 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { installOcrAuto, isTauri, ocrStatus, removeOcrPack } from '$lib/backend';
-  import type { OcrInstallProgressDto, OcrStatusDto } from '$lib/types';
+  import {
+    installOcrAuto,
+    isTauri,
+    ocrStatus,
+    pickFile,
+    removeOcrPack,
+    restoreBackup,
+    verifyBackup
+  } from '$lib/backend';
+  import { formatMoney } from '$lib/format';
+  import { app, message } from '$lib/state.svelte';
+  import type {
+    BackupInfoDto,
+    OcrInstallProgressDto,
+    OcrStatusDto,
+    RestoreResultDto
+  } from '$lib/types';
 
   let status = $state<OcrStatusDto | null>(null);
   let loading = $state(true);
@@ -9,6 +24,84 @@
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let progress = $state<OcrInstallProgressDto | null>(null);
+
+  let backupFile = $state('');
+  let backupPassword = $state('');
+  let backupInfo = $state<BackupInfoDto | null>(null);
+  let restoreResult = $state<RestoreResultDto | null>(null);
+  let backupBusy = $state(false);
+
+  async function chooseBackupFile() {
+    error = null;
+    notice = null;
+    try {
+      const file = await pickFile([{ name: 'Backup Flowly (.xubk)', extensions: ['xubk'] }]);
+      if (file) {
+        backupFile = file;
+        backupInfo = null;
+        restoreResult = null;
+      }
+    } catch (e) {
+      error = message(e);
+    }
+  }
+
+  async function doVerifyBackup() {
+    error = null;
+    notice = null;
+    backupInfo = null;
+    restoreResult = null;
+    if (!backupFile) {
+      error = 'Chọn file backup (.xubk) cần kiểm tra.';
+      return;
+    }
+    if (!backupPassword) {
+      error = 'Nhập mật khẩu của file backup.';
+      return;
+    }
+    backupBusy = true;
+    try {
+      backupInfo = await verifyBackup({ file: backupFile, password: backupPassword });
+      notice = `Backup hợp lệ: ${backupInfo.transactionCount} giao dịch, tạo lúc ${backupInfo.createdAt}.`;
+    } catch (e) {
+      error = message(e);
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  async function doRestoreBackup() {
+    error = null;
+    notice = null;
+    restoreResult = null;
+    if (!backupFile) {
+      error = 'Chọn file backup (.xubk) cần khôi phục.';
+      return;
+    }
+    if (!backupPassword) {
+      error = 'Nhập mật khẩu của file backup.';
+      return;
+    }
+    if (
+      !window.confirm(
+        'Khôi phục sẽ THAY THẾ toàn bộ dữ liệu hiện tại bằng nội dung backup. Flowly sẽ tự tạo một backup an toàn của dữ liệu hiện tại trước khi khôi phục. Tiếp tục?'
+      )
+    ) {
+      return;
+    }
+    backupBusy = true;
+    try {
+      const result = await restoreBackup({ file: backupFile, password: backupPassword });
+      restoreResult = result;
+      backupInfo = result.manifest;
+      notice = `Đã khôi phục ${result.rowsInserted} dòng từ backup. Backup an toàn dữ liệu cũ: ${result.safetyBackup}`;
+      await app.refreshStatus();
+    } catch (e) {
+      error = message(e);
+    } finally {
+      backupBusy = false;
+    }
+  }
 
   const percent = $derived.by(() => {
     if (!progress || progress.totalBytes <= 0) return 0;
@@ -213,6 +306,96 @@
   {/if}
 </div>
 
+<div class="panel">
+  <h2>Kiểm tra &amp; khôi phục backup</h2>
+  <p class="sub">
+    Chọn file backup <code>.xubk</code> và nhập đúng mật khẩu backup. Nên bấm
+    <strong>Kiểm tra</strong> trước để xem nội dung file. Khi khôi phục, Flowly tự tạo một
+    backup an toàn của dữ liệu hiện tại trong thư mục <code>backups</code> rồi mới thay thế
+    cơ sở dữ liệu; nếu mở lại DB lỗi, file an toàn vẫn còn để khôi phục thủ công.
+  </p>
+
+  {#if !isTauri}
+    <p class="muted">
+      Chế độ xem trước (trình duyệt): không kiểm tra/khôi phục được backup. Mở app Tauri để dùng.
+    </p>
+  {:else}
+    <div class="form-grid">
+      <div class="field" style="grid-column:span 2">
+        <label for="bk-restore-file">File backup (.xubk)</label>
+        <div class="row-flex">
+          <input
+            id="bk-restore-file"
+            bind:value={backupFile}
+            placeholder="VD: D:\\xu\\backup.xubk"
+            disabled={backupBusy}
+            oninput={() => {
+              backupInfo = null;
+              restoreResult = null;
+            }}
+          />
+          <button
+            class="btn secondary small"
+            type="button"
+            onclick={chooseBackupFile}
+            disabled={backupBusy}>Chọn…</button
+          >
+        </div>
+      </div>
+      <div class="field">
+        <label for="bk-restore-pass">Mật khẩu backup</label>
+        <input
+          id="bk-restore-pass"
+          type="password"
+          bind:value={backupPassword}
+          autocomplete="off"
+          disabled={backupBusy}
+        />
+      </div>
+    </div>
+
+    <div class="ocr-actions" style="margin-top:12px">
+      <button class="btn secondary" type="button" onclick={doVerifyBackup} disabled={backupBusy}>
+        {backupBusy ? 'Đang xử lý…' : 'Kiểm tra backup'}
+      </button>
+      <button class="btn danger" type="button" onclick={doRestoreBackup} disabled={backupBusy}>
+        {backupBusy ? 'Đang xử lý…' : 'Khôi phục từ backup'}
+      </button>
+    </div>
+
+    {#if backupInfo}
+      <dl class="backup-info">
+        <dt>Thời điểm tạo</dt>
+        <dd>{backupInfo.createdAt}</dd>
+        <dt>Giao dịch</dt>
+        <dd>{backupInfo.transactionCount} · chờ duyệt {backupInfo.pendingCount}</dd>
+        <dt>Tổng số dư</dt>
+        <dd>
+          {#if backupInfo.totalsMinor.length === 0}
+            —
+          {:else}
+            {backupInfo.totalsMinor
+              .map(([currency, minor]) => formatMoney(minor, currency))
+              .join(' · ')}
+          {/if}
+        </dd>
+      </dl>
+    {/if}
+
+    {#if restoreResult}
+      <div class="banner success" style="margin-top:12px">
+        Đã khôi phục {restoreResult.rowsInserted} dòng.
+        {#if restoreResult.totalsMatch === true}
+          Tổng số dư khớp với manifest backup.
+        {:else if restoreResult.totalsMatch === false}
+          Tổng số dư KHÔNG khớp manifest — kiểm tra lại dữ liệu.
+        {/if}
+        <div class="path">Backup an toàn trước khôi phục: {restoreResult.safetyBackup}</div>
+      </div>
+    {/if}
+  {/if}
+</div>
+
 <style>
   .ocr-status {
     display: grid;
@@ -279,5 +462,20 @@
   code {
     font-family: var(--mono, ui-monospace, monospace);
     font-size: 12px;
+  }
+  .backup-info {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 8px 14px;
+    margin: 14px 0 0;
+    font-size: 13px;
+  }
+  .backup-info dt {
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .backup-info dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
   }
 </style>

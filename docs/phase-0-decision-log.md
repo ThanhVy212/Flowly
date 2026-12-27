@@ -772,6 +772,102 @@ Ngày: 2026-12-12. Mỗi mục ghi **quyết định**, **lý do**, **hệ quả
   `target\release\bundle\nsis\Flowly_0.1.0_x64-setup.exe` 5 860 711 B SHA-256
   `0ED41BC557518F4837B75EB7DA893FB7795F8D7E93205F0BC3AA2ED7B390DA41`.
 
+## D35. Lấp các khoảng trống quản lý chi tiêu (giao dịch, chuyển khoản, danh mục/tài khoản, ngân sách, định kỳ, backup/import)
+
+- **Bối cảnh**: rà lại code sau D34 thấy nhiều phần lõi đã có trong storage/CLI
+  nhưng UI chưa dùng được, hoặc thiếu command Tauri: chưa sửa giao dịch đầy đủ,
+  chưa tìm/lọc/gộp trên UI, chưa tạo chuyển khoản nội bộ, chưa quản lý danh mục
+  /tài khoản, chưa có ngân sách/định kỳ, chưa xem lịch sử nhập & hoàn tác, chưa
+  kiểm tra/khôi phục backup trong app, chưa xuất CSV giao dịch cá nhân theo kỳ.
+  Dùng sẵn schema v5 (bảng `budgets`, `recurring`, `transfer_groups`,
+  `receipt_images`), **không đổi schema**.
+- **Nhóm 1 — Giao dịch**:
+  - Storage: mở rộng `TxnQuery` (`text`, `uncategorized`, `has_image`, `merged`,
+    `offset`), thêm `count_transactions`; `update_transaction` sửa đủ trường
+    (kể cả đổi tài khoản/ngoại tệ/tỷ giá, tự tính lại `base_amount_minor`, ghi
+    `op_log`); `create_transfer` (2 chân confirmed + `transfer_groups`,
+    VND↔VND và VND↔ngoại tệ, rollback nếu lỗi); `unlink_transfer` (hủy liên kết,
+    đánh dấu nhóm `broken`).
+  - Tauri: `search_transactions`, `get_transaction`, `update_transaction`,
+    `merge_transactions`, `unmerge_transaction`, `create_transfer`,
+    `unlink_transfer`; `TxnDto` thêm `categoryId`, `transferGroupId`,
+    `hasReceiptImage` giữ nguyên.
+  - UI **`/transactions`**: bộ lọc text/trạng thái/tài khoản/danh mục/phân
+    loại/khoảng ngày/chưa phân loại/có ảnh/đã gộp, phân trang 25 dòng, sửa đầy
+    đủ (kể cả ngoại tệ + tỷ giá, trường doanh nghiệp), duyệt, xoá mềm, gộp 2
+    bước (chọn dòng đích → “Gộp vào đây”), bộ lọc “Đã gộp” + “Hoàn tác gộp”,
+    hiện chi tiết + ảnh hóa đơn qua `TxnDetails`. Nút **Sửa** ở Tổng quan và
+    Duyệt & phân loại mở `/transactions?edit=<id>`; `TxnDetails` chỉ cần hiện
+    khối khi có chi tiết hoặc có ảnh.
+- **Nhóm 2 — Chuyển khoản nội bộ**: UI **`/transfer`** chọn tài khoản
+  nguồn/đích, số tiền, số tiền nhận nếu khác loại tiền (từ chối cặp 2 ngoại tệ
+  khác nhau vì cần một chân VND), ngày, ghi chú; hiển thị các nhóm chuyển khoản
+  gần đây (gom theo `transferGroupId`) và nút hủy liên kết.
+- **Nhóm 3 — Danh mục & tài khoản**:
+  - Storage: `get_category`, validate tên/parent trong `create_category_scoped`,
+    `update_category` (giữ tối đa 2 cấp, đổi loại bị chặn khi có con),
+    `delete_category` (chặn nếu còn con, giao dịch sống, ngân sách, định kỳ
+    hoặc luật phân loại); `update_account` (loại tiền bất biến, tính lại số dư)
+    + archive/bỏ lưu trữ.
+  - Tauri: `add_category`, `update_category`, `delete_category`,
+    `update_account`, `archive_account`; `AccountDto` thêm `openingDate`,
+    `institution`, `last4`, `archived`; `CategoryDto` thêm `sortOrder`.
+  - UI **`/manage`**: bảng danh mục 2 cấp (thêm/sửa/xoá, chọn cha, loại, phạm
+    vi dùng chung/cá nhân/doanh nghiệp; khoá đổi loại/cha khi đang có con);
+    bảng tài khoản (sửa tên/loại/số dư đầu kỳ/ngày/ngân hàng/4 số cuối, lưu trữ
+    /bỏ lưu trữ, không sửa loại tiền).
+- **Nhóm 4 — Ngân sách tháng**:
+  - Storage: `repo/budget.rs` (`Budget`, `NewBudget`, CRUD, validate hạn mức
+    tháng).
+  - Analytics: `budget_progress(conn, ledger_id, month, today)` — ngân sách
+    đang áp dụng theo tháng bắt đầu, gộp danh mục con, chỉ tính chi đã duyệt
+    không gồm chuyển khoản nội bộ, cộng dự báo các kỳ định kỳ còn lại trong
+    tháng, trả `spent/limit/remaining/percent/overBudget/rollover/
+    recurringForecast/projected/byCategory`.
+  - Tauri + UI **`/budgets`**: chọn tháng, thẻ tiến độ có thanh %, cảnh báo
+    vượt hạn mức, chi tiết theo danh mục, form thêm/sửa/xoá (danh mục trống =
+    tổng chi tiêu).
+- **Nhóm 5 — Định kỳ**:
+  - Storage: `repo/recurring.rs` (`Recurring`, `NewRecurring`, CRUD,
+    `set_recurring_status`, `post_due_recurring`, `recurring_due_count`,
+    `recurring_forecast_minor`, rrule đơn giản
+    `FREQ=DAILY|WEEKLY|MONTHLY|YEARLY;INTERVAL=n`); mỗi kỳ đến hạn tạo giao
+    dịch **chờ duyệt** (tối đa 24 kỳ/lần), tài khoản ngoại tệ chưa hỗ trợ.
+  - Tauri + UI **`/recurring`**: danh sách kèm badge “Đến hạn”, form thêm/sửa/
+    xoá, đổi trạng thái active/paused/ended, nút *Ghi nhận kỳ đến hạn*.
+- **Nhóm 6 — Backup khôi phục, lịch sử nhập, CSV cá nhân**:
+  - Tauri: `import_batches` (kèm `liveCount`), `undo_import` (kiểm tra chủ sở
+    hữu batch rồi xoá mềm các giao dịch còn sống), `verify_backup`,
+    `restore_backup` (verify trước → tạo backup an toàn
+    `%APPDATA%\xu\backups\pre-restore-<timestamp>.xubk` → restore → mở lại
+    backend; trả `safetyBackup`, `rowsInserted`, `totalsMatch`, `manifest`),
+    `export_source_flow` (CSV UTF-8 BOM, CRLF, dòng từng giao dịch +
+    `TỔNG CỘNG`).
+  - UI: **`/import`** thêm bảng lịch sử đợt nhập + nút Hoàn tác (có xác nhận);
+    **`/settings`** thêm panel kiểm tra/khôi phục backup (chọn `.xubk`, mật
+    khẩu, cảnh báo ghi đè, hiện manifest + backup an toàn sau khôi phục);
+    **`/report`** thêm nút *Xuất CSV giao dịch trong kỳ*.
+- **Sidebar**: thêm 5 link (Giao dịch, Chuyển khoản, Ngân sách, Định kỳ, Quản
+  lý); `.sidebar` có `overflow-y: auto` để 11 mục không tràn trên màn thấp.
+- **Kiểm chứng**: `cargo fmt -p xu-analytics -p xu-storage -p xu-windows --
+  --check` sạch; `cargo +stable-x86_64-pc-windows-gnu check -p xu-windows
+  --offline` pass; `xu-storage` **25** test pass; `xu-analytics` **14** test
+  pass; `npm run check` 0 lỗi/0 cảnh báo; `npm run test:format` 5/5;
+  `npm run build` thành công; `npm run tauri build` (MSVC) thành công. Xem trước
+  trình duyệt (1000px, dữ liệu mẫu) qua 11 route: không có lỗi console, không
+  tràn ngang trang (`documentElement.scrollWidth <= innerWidth`; các bảng rộng
+  cuộn trong panel), sidebar cuộn dọc được, chuyển chủ đề tối hoạt động.
+- **Artifact build mới** (từ build MSVC sau D35): `target\release\xu-windows.exe`
+  21 975 040 B SHA-256
+  `B984E32673F997E9F6CF3209839FF0C21BCEA742C00A44F4062FEAAF98A63F84`;
+  `target\release\bundle\nsis\Flowly_0.1.0_x64-setup.exe` 6 147 260 B SHA-256
+  `ABB42F99E731343096EE4A3B00C83067A3A813A01FB9393A110DE0D9B0D37D01`;
+  `target\release\xu.exe` (CLI, không đổi trong D35) 13 756 928 B SHA-256
+  `F0ABBEF96836C7FCE986E1FA21EF0AC36FA2A9B04CFD741B8E92E7E6F109B7B1`.
+- **Chưa làm / hoãn có chủ ý** (không tuyên bố đã xử lý hết mọi khoảng trống):
+  DPAPI / app lock, biểu đồ, PDF/MoMo, OCR batch, mục tiêu & công nợ UI,
+  tag & luật phân loại UI, sync/iOS (chờ thiết bị thứ hai/Mac).
+
 ## Quyết định còn mở
 
 

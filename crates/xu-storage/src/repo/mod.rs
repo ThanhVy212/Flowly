@@ -2,12 +2,14 @@
 //! inside one transaction.
 
 pub mod account;
+pub mod budget;
 pub mod category;
 pub mod import;
 pub mod ledger;
 pub mod profile;
 pub mod raw;
 pub mod receipt_image;
+pub mod recurring;
 pub mod transaction;
 
 use rusqlite::Row;
@@ -17,13 +19,15 @@ use uuid::Uuid;
 use crate::error::{Result, StorageError};
 
 pub use account::NewAccount;
+pub use budget::{Budget, NewBudget};
 pub use category::Category;
 pub use import::{ImportBatch, NewImportBatch, NewImportProfile};
 pub use ledger::Ledger;
 pub use profile::{NewCheckpoint, NewSourceProfile, SourceProfile};
 pub use raw::{InsertOutcome, NewRawEvent, ParseState, ParseStatus};
 pub use receipt_image::{ReceiptImage, ReceiptImageInfo};
-pub use transaction::{NewTransaction, TxnQuery};
+pub use recurring::{NewRecurring, Recurring};
+pub use transaction::{NewTransaction, NewTransfer, TransactionEdit, TxnQuery};
 
 pub(crate) fn get_uuid(row: &Row<'_>, name: &str) -> rusqlite::Result<Uuid> {
     let raw: String = row.get(name)?;

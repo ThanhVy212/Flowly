@@ -242,6 +242,7 @@
                 <button class="btn small" onclick={() => confirmIds([txn.id])} disabled={busy}>
                   Duyệt
                 </button>
+                <a class="btn small secondary" href={`/transactions?edit=${txn.id}`}>Sửa</a>
                 <button class="btn small danger" onclick={() => remove(txn.id)} disabled={busy}>
                   Xoá
                 </button>
@@ -341,9 +342,12 @@
               </select>
             </td>
             <td>
-              <button class="btn small danger" onclick={() => remove(txn.id)} disabled={busy}>
-                Xoá
-              </button>
+              <div class="row-flex" style="flex-wrap:nowrap;gap:6px">
+                <a class="btn small secondary" href={`/transactions?edit=${txn.id}`}>Sửa</a>
+                <button class="btn small danger" onclick={() => remove(txn.id)} disabled={busy}>
+                  Xoá
+                </button>
+              </div>
             </td>
           </tr>
         {/each}

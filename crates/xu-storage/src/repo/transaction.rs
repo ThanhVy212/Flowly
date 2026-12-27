@@ -4,7 +4,9 @@ use time::Duration;
 use uuid::Uuid;
 use xu_domain::money::Currency;
 use xu_domain::timeutil::{format_utc, now_utc, parse_datetime};
-use xu_domain::transaction::{Channel, ExpenseScope, Source, Status, Transaction, TransactionDetails};
+use xu_domain::transaction::{
+    Channel, ExpenseScope, Source, Status, Transaction, TransactionDetails,
+};
 use xu_domain::transfer::validate_pair;
 
 use crate::db::Db;
@@ -192,7 +194,51 @@ pub struct TxnQuery {
     pub scope: Option<ExpenseScope>,
     pub from_date: Option<String>,
     pub to_date: Option<String>,
+    /// Free-text search over note, business party, invoice number, external
+    /// ref, category name and account name (case-insensitive ASCII, substring).
+    pub text: Option<String>,
+    /// Only rows with no category yet.
+    pub uncategorized: bool,
+    /// Only rows that have a stored receipt photo.
+    pub has_image: bool,
+    /// `true` lists rows that were merged into another one (for unmerge);
+    /// `false` (default) lists normal rows.
+    pub merged: bool,
     pub limit: u32,
+    pub offset: u32,
+}
+
+/// Two-leg internal transfer request. Amounts keep the sign they have on each
+/// account's statement: negative leaves `from_account_id`, positive enters
+/// `to_account_id`.
+#[derive(Clone, Debug)]
+pub struct NewTransfer {
+    pub from_account_id: Uuid,
+    pub to_account_id: Uuid,
+    pub from_amount_minor: i64,
+    pub to_amount_minor: i64,
+    pub occurred_date: String,
+    pub note: Option<String>,
+}
+
+/// Full replacement of the user-editable fields of a transaction. Used by the
+/// edit form: every field is written, `None` clears it.
+#[derive(Clone, Debug)]
+pub struct TransactionEdit {
+    pub account_id: Uuid,
+    pub amount_minor: i64,
+    pub currency: Option<String>,
+    pub fx_rate_num: Option<i64>,
+    pub fx_rate_den: Option<i64>,
+    pub occurred_date: String,
+    pub category_id: Option<Uuid>,
+    pub note: Option<String>,
+    pub details: Option<TransactionDetails>,
+    pub scope: Option<ExpenseScope>,
+    pub business_party: Option<String>,
+    pub invoice_number: Option<String>,
+    pub vat_minor: Option<i64>,
+    pub reimbursable: bool,
 }
 
 const TXN_COLS: &str = "id, ledger_id, account_id, amount_minor, currency, scope,
@@ -267,7 +313,9 @@ impl Db {
         if currency.code() != account.currency && account.currency != Currency::VND {
             return Err(StorageError::Other(format!(
                 "tài khoản {} dùng {}, không nhận giao dịch {}",
-                account.name, account.currency, currency.code()
+                account.name,
+                account.currency,
+                currency.code()
             )));
         }
         let (base_amount_minor, fx_rate_num, fx_rate_den) = if currency.code() == Currency::VND {
@@ -427,13 +475,7 @@ impl Db {
                    rate_num = excluded.rate_num,
                    rate_den = excluded.rate_den,
                    fetched_at = excluded.fetched_at",
-                rusqlite::params![
-                    txn.occurred_date,
-                    txn.currency,
-                    num,
-                    den,
-                    txn.created_at
-                ],
+                rusqlite::params![txn.occurred_date, txn.currency, num, den, txn.created_at],
             )?;
         }
         self.append_op(
@@ -447,6 +489,257 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(txn)
+    }
+
+    /// Replace every user-editable field of a non-transfer, non-merged
+    /// transaction, recalculating the VND base amount and FX snapshot.
+    pub fn update_transaction(&self, id: Uuid, edit: TransactionEdit) -> Result<Transaction> {
+        let txn = self
+            .get_transaction(id)?
+            .ok_or_else(|| StorageError::NotFound(format!("transaction {id}")))?;
+        if txn.deleted_at.is_some() || txn.merged_into_id.is_some() {
+            return Err(StorageError::Other(
+                "không sửa được giao dịch đã xoá hoặc đã gộp".into(),
+            ));
+        }
+        if txn.transfer_group_id.is_some() {
+            return Err(StorageError::Other(
+                "giao dịch chuyển khoản nội bộ: hủy liên kết chuyển khoản trước khi sửa".into(),
+            ));
+        }
+        let account = self
+            .get_account(edit.account_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("account {}", edit.account_id)))?;
+        if account.ledger_id != txn.ledger_id {
+            return Err(StorageError::Other(
+                "account does not belong to this ledger".into(),
+            ));
+        }
+        if account.is_archived && account.id != txn.account_id {
+            return Err(StorageError::Other(format!(
+                "tài khoản {} đã lưu trữ",
+                account.name
+            )));
+        }
+        let currency = Currency::new(
+            edit.currency
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(&account.currency),
+        )?;
+        if currency.code() != account.currency && account.currency != Currency::VND {
+            return Err(StorageError::Other(format!(
+                "tài khoản {} dùng {}, không nhận giao dịch {}",
+                account.name,
+                account.currency,
+                currency.code()
+            )));
+        }
+        if edit.amount_minor == 0 {
+            return Err(StorageError::Other("số tiền phải khác 0".into()));
+        }
+        let (base_amount_minor, fx_rate_num, fx_rate_den) = if currency.code() == Currency::VND {
+            (edit.amount_minor, None, None)
+        } else {
+            let (num, den) = match (edit.fx_rate_num, edit.fx_rate_den) {
+                (Some(num), Some(den)) if num > 0 && den > 0 => reduce_rate(num, den),
+                _ => {
+                    return Err(StorageError::Other(format!(
+                        "giao dịch {} cần tỷ giá VND (1 {} = ? VND)",
+                        currency.code(),
+                        currency.code()
+                    )));
+                }
+            };
+            let base = xu_domain::money::convert_to_vnd(edit.amount_minor, &currency, num, den)?;
+            (base, Some(num), Some(den))
+        };
+        if let Some(vat) = edit.vat_minor {
+            if vat < 0 || vat > edit.amount_minor.abs() {
+                return Err(StorageError::Other(
+                    "VAT must be between 0 and the absolute transaction amount".into(),
+                ));
+            }
+        }
+        let occurred_date = edit.occurred_date.trim().to_string();
+        xu_domain::timeutil::parse_date(&occurred_date)?;
+        let time_suffix = txn
+            .occurred_at
+            .get(10..)
+            .filter(|suffix| suffix.starts_with('T'))
+            .unwrap_or("T00:00:00.000000Z");
+        let occurred_at = format!("{occurred_date}{time_suffix}");
+        if let Some(category_id) = edit.category_id {
+            let exists: bool = self.conn().query_row(
+                "SELECT EXISTS(SELECT 1 FROM categories
+                               WHERE id = ?1 AND ledger_id = ?2 AND deleted_at IS NULL)",
+                rusqlite::params![category_id.to_string(), txn.ledger_id.to_string()],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(StorageError::Other(
+                    "danh mục không thuộc sổ này hoặc đã xoá".into(),
+                ));
+            }
+        }
+        let details_json = match edit.details.as_ref().filter(|details| !details.is_empty()) {
+            Some(details) => Some(
+                serde_json::to_string(details)
+                    .map_err(|error| StorageError::Other(format!("details JSON: {error}")))?,
+            ),
+            None => None,
+        };
+        let hlc = self.next_hlc()?;
+        let updated = Transaction {
+            id: txn.id,
+            ledger_id: txn.ledger_id,
+            account_id: edit.account_id,
+            amount_minor: edit.amount_minor,
+            currency: currency.code().to_string(),
+            base_amount_minor,
+            fx_rate_num,
+            fx_rate_den,
+            scope: edit.scope,
+            business_party: edit.business_party,
+            invoice_number: edit.invoice_number,
+            vat_minor: edit.vat_minor,
+            reimbursable: edit.reimbursable,
+            reported_at: txn.reported_at,
+            occurred_at,
+            occurred_date,
+            category_id: edit.category_id,
+            merchant_id: txn.merchant_id,
+            note: edit.note,
+            details_json,
+            status: txn.status,
+            source: txn.source,
+            sources_json: txn.sources_json,
+            channel: txn.channel,
+            external_ref: txn.external_ref,
+            balance_after_minor: txn.balance_after_minor,
+            transfer_group_id: None,
+            suspected_duplicate_of: txn.suspected_duplicate_of,
+            merged_into_id: None,
+            raw_event_id: txn.raw_event_id,
+            import_batch_id: txn.import_batch_id,
+            payment_instrument_id: txn.payment_instrument_id,
+            goal_id: txn.goal_id,
+            created_at: txn.created_at,
+            updated_at: hlc.to_string(),
+            device_id: self.device_id().to_string(),
+            deleted_at: None,
+        };
+        let tx = self.conn().unchecked_transaction()?;
+        tx.execute(
+            "UPDATE transactions
+             SET account_id = ?1, amount_minor = ?2, currency = ?3, base_amount_minor = ?4,
+                 fx_rate_num = ?5, fx_rate_den = ?6, scope = ?7, business_party = ?8,
+                 invoice_number = ?9, vat_minor = ?10, reimbursable = ?11,
+                 occurred_at = ?12, occurred_date = ?13, category_id = ?14, note = ?15,
+                 details_json = ?16, updated_at = ?17, device_id = ?18
+             WHERE id = ?19",
+            rusqlite::params![
+                updated.account_id.to_string(),
+                updated.amount_minor,
+                updated.currency,
+                updated.base_amount_minor,
+                updated.fx_rate_num,
+                updated.fx_rate_den,
+                updated.scope.map(|s| s.as_str()),
+                updated.business_party,
+                updated.invoice_number,
+                updated.vat_minor,
+                i64::from(updated.reimbursable),
+                updated.occurred_at,
+                updated.occurred_date,
+                updated.category_id.map(|v| v.to_string()),
+                updated.note,
+                updated.details_json,
+                hlc.to_string(),
+                self.device_id(),
+                id.to_string(),
+            ],
+        )?;
+        if let (Some(num), Some(den)) = (updated.fx_rate_num, updated.fx_rate_den) {
+            tx.execute(
+                "INSERT INTO fx_rates
+                   (date, base, quote, rate_num, rate_den, source, fetched_at)
+                 VALUES (?1, ?2, 'VND', ?3, ?4, 'manual', ?5)
+                 ON CONFLICT(date, base, quote, source) DO UPDATE SET
+                   rate_num = excluded.rate_num,
+                   rate_den = excluded.rate_den,
+                   fetched_at = excluded.fetched_at",
+                rusqlite::params![
+                    updated.occurred_date,
+                    updated.currency,
+                    num,
+                    den,
+                    updated.created_at
+                ],
+            )?;
+        }
+        self.append_op(
+            &tx,
+            updated.ledger_id,
+            &hlc,
+            "transaction",
+            updated.id,
+            "patch",
+            &to_json(&updated)?,
+        )?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Break the link between both legs of an internal transfer so each leg can
+    /// be edited/deleted or re-linked. Keeps the `transfer_groups` row as
+    /// `broken` history and logs `transfer_unlink` for both legs.
+    pub fn unlink_transfer(&self, transaction_id: Uuid) -> Result<usize> {
+        let txn = self
+            .get_transaction(transaction_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("transaction {transaction_id}")))?;
+        let Some(group_id) = txn.transfer_group_id else {
+            return Err(StorageError::Other(
+                "giao dịch không thuộc chuyển khoản nội bộ".into(),
+            ));
+        };
+        let ids: Vec<Uuid> = {
+            let mut stmt = self.conn().prepare(
+                "SELECT id FROM transactions
+                 WHERE transfer_group_id = ?1 AND deleted_at IS NULL",
+            )?;
+            let rows = stmt.query_map([group_id.to_string()], |row| {
+                crate::repo::get_uuid(row, "id")
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let hlc = self.next_hlc()?;
+        let tx = self.conn().unchecked_transaction()?;
+        tx.execute(
+            "UPDATE transactions SET transfer_group_id = NULL, updated_at = ?1, device_id = ?2
+             WHERE transfer_group_id = ?3",
+            rusqlite::params![hlc.to_string(), self.device_id(), group_id.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE transfer_groups
+             SET status = 'broken', deleted_at = ?1, updated_at = ?1, device_id = ?2
+             WHERE id = ?3",
+            rusqlite::params![hlc.to_string(), self.device_id(), group_id.to_string()],
+        )?;
+        for id in &ids {
+            self.append_op(
+                &tx,
+                txn.ledger_id,
+                &hlc,
+                "transaction",
+                *id,
+                "transfer_unlink",
+                &serde_json::json!({ "group_id": group_id }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(ids.len())
     }
 
     pub fn get_transaction(&self, id: Uuid) -> Result<Option<Transaction>> {
@@ -463,35 +756,37 @@ impl Db {
         query: &TxnQuery,
     ) -> Result<Vec<Transaction>> {
         let sql = format!(
-            "SELECT {TXN_COLS} FROM transactions
-             WHERE ledger_id = ?1
-               AND deleted_at IS NULL
-               AND merged_into_id IS NULL
-               AND (?2 IS NULL OR status = ?2)
-               AND (?3 IS NULL OR account_id = ?3)
-               AND (?4 IS NULL OR category_id = ?4)
-               AND (?5 IS NULL OR scope = ?5)
-               AND (?6 IS NULL OR occurred_date >= ?6)
-               AND (?7 IS NULL OR occurred_date <= ?7)
-             ORDER BY occurred_at DESC, id DESC
-             LIMIT ?8"
+            "SELECT {TXN_COLS} FROM transactions t
+             WHERE {}
+             ORDER BY t.occurred_at DESC, t.id DESC
+             LIMIT ?12 OFFSET ?13",
+            txn_filter_sql()
         );
         let limit = if query.limit == 0 { 50 } else { query.limit } as i64;
+        let offset = i64::from(query.offset);
+        let mut values = txn_filter_params(ledger_id, query);
+        values.push(rusqlite::types::Value::Integer(limit));
+        values.push(rusqlite::types::Value::Integer(offset));
         let mut stmt = self.conn().prepare(&sql)?;
-        let rows = stmt.query_map(
-            rusqlite::params![
-                ledger_id.to_string(),
-                query.status.map(|s| s.as_str()),
-                query.account_id.map(|v| v.to_string()),
-                query.category_id.map(|v| v.to_string()),
-                query.scope.map(|s| s.as_str()),
-                query.from_date,
-                query.to_date,
-                limit,
-            ],
-            map_transaction,
-        )?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), map_transaction)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Total number of rows matching the same filters as `query_transactions`
+    /// (ignores `limit`/`offset`), for pagination.
+    pub fn count_transactions(&self, ledger_id: Uuid, query: &TxnQuery) -> Result<i64> {
+        let sql = format!(
+            "SELECT count(*) FROM transactions t WHERE {}",
+            txn_filter_sql()
+        );
+        let values = txn_filter_params(ledger_id, query);
+        // The filter SQL only references ?1..?11; bind the first 11 values.
+        let mut stmt = self.conn().prepare(&sql)?;
+        let total = stmt.query_row(
+            rusqlite::params_from_iter(values.into_iter().take(11)),
+            |row| row.get(0),
+        )?;
+        Ok(total)
     }
 
     pub fn list_pending(&self, ledger_id: Uuid, limit: u32) -> Result<Vec<Transaction>> {
@@ -789,6 +1084,170 @@ impl Db {
         Ok(group_id)
     }
 
+    /// Create both legs of an internal transfer (confirmed) on two different
+    /// accounts and link them in one `transfer_groups` row. Same-currency legs
+    /// must be equal and opposite; cross-currency legs keep both real amounts
+    /// and derive the rate. If linking fails both freshly inserted legs are
+    /// soft-deleted so no unlinked half-transfer is left behind.
+    pub fn create_transfer(
+        &self,
+        ledger_id: Uuid,
+        new: NewTransfer,
+    ) -> Result<(Transaction, Transaction, Uuid)> {
+        let from_account = self
+            .get_account(new.from_account_id)?
+            .filter(|account| account.ledger_id == ledger_id && account.deleted_at.is_none())
+            .ok_or_else(|| StorageError::Other("tài khoản nguồn không tồn tại".into()))?;
+        let to_account = self
+            .get_account(new.to_account_id)?
+            .filter(|account| account.ledger_id == ledger_id && account.deleted_at.is_none())
+            .ok_or_else(|| StorageError::Other("tài khoản đích không tồn tại".into()))?;
+        if from_account.is_archived || to_account.is_archived {
+            return Err(StorageError::Other(
+                "không chuyển khoản trên tài khoản đã lưu trữ".into(),
+            ));
+        }
+        if from_account.id == to_account.id {
+            return Err(StorageError::Other(
+                "tài khoản nguồn và đích phải khác nhau".into(),
+            ));
+        }
+        if new.from_amount_minor >= 0 {
+            return Err(StorageError::Other(
+                "số tiền đi phải là số âm (tiền rời tài khoản nguồn)".into(),
+            ));
+        }
+        if new.to_amount_minor <= 0 {
+            return Err(StorageError::Other(
+                "số tiền đến phải là số dương (tiền vào tài khoản đích)".into(),
+            ));
+        }
+        let from_ccy = Currency::new(&from_account.currency)?;
+        let to_ccy = Currency::new(&to_account.currency)?;
+        validate_pair(
+            new.from_amount_minor,
+            &from_ccy,
+            new.to_amount_minor,
+            &to_ccy,
+        )?;
+        // Foreign-currency legs store a VND snapshot (`base_amount_minor`).
+        // One leg in VND gives that snapshot for both legs; two different
+        // foreign accounts would need external VND rates, so keep that out.
+        let fx_for = |currency: &Currency,
+                      amount_minor: i64,
+                      vnd_value: i64|
+         -> Result<Option<(i64, i64)>> {
+            if currency.code() == Currency::VND {
+                return Ok(None);
+            }
+            let unit = 10_i128.pow(currency.minor_unit());
+            let mut num = i128::from(vnd_value) * unit;
+            let mut den = i128::from(amount_minor.abs());
+            if num <= 0 || den <= 0 {
+                return Err(StorageError::Other(
+                    "số tiền chuyển khoản không hợp lệ".into(),
+                ));
+            }
+            let (mut a, mut b) = (num, den);
+            while b != 0 {
+                let rem = a % b;
+                a = b;
+                b = rem;
+            }
+            num /= a;
+            den /= a;
+            let num = i64::try_from(num)
+                .map_err(|_| StorageError::Other("tỷ giá chuyển khoản vượt giới hạn".into()))?;
+            let den = i64::try_from(den)
+                .map_err(|_| StorageError::Other("tỷ giá chuyển khoản vượt giới hạn".into()))?;
+            Ok(Some((num, den)))
+        };
+        if from_ccy.code() != Currency::VND && to_ccy.code() != Currency::VND {
+            return Err(StorageError::Other(
+                "chuyển khoản ngoại tệ sang ngoại tệ khác chưa hỗ trợ; cần một tài khoản VND"
+                    .into(),
+            ));
+        }
+        let from_fx = if from_ccy.code() == Currency::VND {
+            None
+        } else {
+            fx_for(&from_ccy, new.from_amount_minor, new.to_amount_minor)?
+        };
+        let to_fx = if to_ccy.code() == Currency::VND {
+            None
+        } else {
+            fx_for(&to_ccy, new.to_amount_minor, new.from_amount_minor.abs())?
+        };
+        let occurred_date = xu_domain::timeutil::date_to_string(xu_domain::timeutil::parse_date(
+            &new.occurred_date,
+        )?);
+        let occurred_at = format!("{occurred_date}T00:00:00.000000Z");
+        let note_base = new
+            .note
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+
+        let suffix = |base: String| -> String {
+            match note_base {
+                Some(note) => format!("{base} — {note}"),
+                None => base,
+            }
+        };
+        let mut from_new = NewTransaction::new(from_account.id, new.from_amount_minor)
+            .currency(from_account.currency.clone())
+            .status(Status::Confirmed)
+            .source(Source::Manual)
+            .occurred_date(occurred_date.clone())
+            .occurred_at(occurred_at.clone())
+            .note(suffix(format!("Chuyển khoản nội bộ → {}", to_account.name)));
+        if let Some((num, den)) = from_fx {
+            from_new = from_new.fx_rate(num, den);
+        }
+        let from_leg = self.create_transaction(ledger_id, from_new);
+        let from_leg = match from_leg {
+            Ok(txn) => txn,
+            Err(error) => return Err(error),
+        };
+        let mut to_new = NewTransaction::new(to_account.id, new.to_amount_minor)
+            .currency(to_account.currency.clone())
+            .status(Status::Confirmed)
+            .source(Source::Manual)
+            .occurred_date(occurred_date.clone())
+            .occurred_at(occurred_at.clone())
+            .note(suffix(format!(
+                "Chuyển khoản nội bộ ← {}",
+                from_account.name
+            )));
+        if let Some((num, den)) = to_fx {
+            to_new = to_new.fx_rate(num, den);
+        }
+        let to_leg = self.create_transaction(ledger_id, to_new);
+        let to_leg = match to_leg {
+            Ok(txn) => txn,
+            Err(error) => {
+                let _ = self.soft_delete_transaction(from_leg.id);
+                return Err(error);
+            }
+        };
+        match self.link_transfer(from_leg.id, to_leg.id, true) {
+            Ok(group_id) => {
+                let from = self.get_transaction(from_leg.id)?.ok_or_else(|| {
+                    StorageError::NotFound(format!("transaction {}", from_leg.id))
+                })?;
+                let to = self
+                    .get_transaction(to_leg.id)?
+                    .ok_or_else(|| StorageError::NotFound(format!("transaction {}", to_leg.id)))?;
+                Ok((from, to, group_id))
+            }
+            Err(error) => {
+                let _ = self.soft_delete_transaction(to_leg.id);
+                let _ = self.soft_delete_transaction(from_leg.id);
+                Err(error)
+            }
+        }
+    }
+
     /// Non-deleted, non-merged candidates on the same account around a timestamp
     /// (used by the cross-source dedup rules).
     pub fn find_duplicate_candidates(
@@ -959,6 +1418,69 @@ impl Db {
         }
         Ok(marked)
     }
+}
+
+fn opt_text(value: Option<String>) -> rusqlite::types::Value {
+    match value {
+        Some(text) => rusqlite::types::Value::Text(text),
+        None => rusqlite::types::Value::Null,
+    }
+}
+
+fn like_pattern(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut escaped = String::with_capacity(trimmed.len() + 2);
+    escaped.push('%');
+    for ch in trimmed.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped.push('%');
+    Some(escaped)
+}
+
+/// `WHERE` body shared by `query_transactions` and `count_transactions`.
+/// Placeholders ?1..?11; `?2 = 1` selects merged rows instead of live rows.
+fn txn_filter_sql() -> &'static str {
+    "t.ledger_id = ?1
+     AND ((?2 = 1 AND t.merged_into_id IS NOT NULL)
+          OR (?2 = 0 AND t.deleted_at IS NULL AND t.merged_into_id IS NULL))
+     AND (?3 IS NULL OR t.status = ?3)
+     AND (?4 IS NULL OR t.account_id = ?4)
+     AND (?5 IS NULL OR t.category_id = ?5)
+     AND (?6 = 0 OR t.category_id IS NULL)
+     AND (?7 IS NULL OR t.scope = ?7)
+     AND (?8 IS NULL OR t.occurred_date >= ?8)
+     AND (?9 IS NULL OR t.occurred_date <= ?9)
+     AND (?10 IS NULL OR t.note LIKE ?10 ESCAPE '\\' OR t.business_party LIKE ?10 ESCAPE '\\'
+          OR t.invoice_number LIKE ?10 ESCAPE '\\' OR t.external_ref LIKE ?10 ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id AND c.name LIKE ?10 ESCAPE '\\')
+          OR EXISTS (SELECT 1 FROM accounts a WHERE a.id = t.account_id AND a.name LIKE ?10 ESCAPE '\\'))
+     AND (?11 = 0 OR EXISTS (
+           SELECT 1 FROM receipt_images ri
+           WHERE ri.transaction_id = t.id AND ri.deleted_at IS NULL))"
+}
+
+fn txn_filter_params(ledger_id: Uuid, query: &TxnQuery) -> Vec<rusqlite::types::Value> {
+    use rusqlite::types::Value;
+    vec![
+        Value::Text(ledger_id.to_string()),
+        Value::Integer(i64::from(query.merged)),
+        opt_text(query.status.map(|s| s.as_str().to_string())),
+        opt_text(query.account_id.map(|v| v.to_string())),
+        opt_text(query.category_id.map(|v| v.to_string())),
+        Value::Integer(i64::from(query.uncategorized)),
+        opt_text(query.scope.map(|s| s.as_str().to_string())),
+        opt_text(query.from_date.clone()),
+        opt_text(query.to_date.clone()),
+        opt_text(query.text.as_deref().and_then(like_pattern)),
+        Value::Integer(i64::from(query.has_image)),
+    ]
 }
 
 fn map_insert_error(err: rusqlite::Error) -> StorageError {

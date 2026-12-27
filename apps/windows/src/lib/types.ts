@@ -4,6 +4,10 @@ export interface AccountDto {
   accountType: string;
   currency: string;
   openingMinor: number;
+  openingDate: string;
+  institution: string | null;
+  last4: string | null;
+  archived: boolean;
   balanceMinor: number;
   pendingCount: number;
 }
@@ -78,6 +82,7 @@ export interface TxnDto {
   details?: TransactionDetails | null;
   status: string;
   category: string | null;
+  categoryId?: string | null;
   scope: 'personal' | 'business' | null;
   businessParty: string | null;
   invoiceNumber: string | null;
@@ -85,6 +90,7 @@ export interface TxnDto {
   reimbursable: boolean;
   reportedAt: string | null;
   flag: string | null;
+  transferGroupId?: string | null;
   /** True when a compressed receipt image is saved with the transaction. */
   hasReceiptImage?: boolean;
 }
@@ -95,6 +101,7 @@ export interface CategoryDto {
   kind: string;
   parentId: string | null;
   scope: 'personal' | 'business' | null;
+  sortOrder: number;
 }
 
 export interface StatusDto {
@@ -442,4 +449,141 @@ export interface BackupInfoDto {
   transactionCount: number;
   pendingCount: number;
   totalsMinor: [string, number][];
+}
+
+export interface TxnPageDto {
+  rows: TxnDto[];
+  total: number;
+}
+
+export interface SearchTxnInput {
+  text?: string;
+  status?: '' | 'pending' | 'confirmed';
+  accountId?: string;
+  categoryId?: string;
+  uncategorized?: boolean;
+  scope?: '' | 'personal' | 'business';
+  fromDate?: string;
+  toDate?: string;
+  hasImage?: boolean;
+  merged?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface UpdateTxnInput {
+  id: string;
+  accountId?: string;
+  amount: string;
+  date: string;
+  note?: string;
+  categoryId?: string;
+  scope?: '' | 'personal' | 'business';
+  businessParty?: string;
+  invoiceNumber?: string;
+  vat?: string;
+  reimbursable?: boolean;
+  currency?: string;
+  fxRate?: string;
+  details?: TransactionDetails;
+}
+
+export interface TransferInput {
+  fromAccountId: string;
+  toAccountId: string;
+  amount: string;
+  toAmount?: string;
+  date?: string;
+  note?: string;
+}
+
+export interface UpdateAccountInput {
+  id: string;
+  name: string;
+  accountType: string;
+  openingBalance: string;
+  openingDate?: string;
+  institution?: string;
+  last4?: string;
+}
+
+export interface BudgetCategoryUsageDto {
+  categoryId: string | null;
+  name: string;
+  spentMinor: number;
+  transactionCount: number;
+}
+
+export interface BudgetProgressDto {
+  budgetId: string;
+  categoryId: string | null;
+  categoryName: string;
+  startDate: string;
+  month: string;
+  limitMinor: number;
+  spentMinor: number;
+  remainingMinor: number;
+  percent: number;
+  overBudget: boolean;
+  rollover: boolean;
+  recurringForecastMinor: number;
+  projectedMinor: number;
+  byCategory: BudgetCategoryUsageDto[];
+}
+
+export interface SaveBudgetInput {
+  id?: string;
+  categoryId?: string;
+  limit: string;
+  startDate?: string;
+  rollover?: boolean;
+}
+
+export interface RecurringDto {
+  id: string;
+  name: string;
+  accountId: string;
+  accountName: string;
+  categoryId: string | null;
+  categoryName: string | null;
+  amountMinor: number;
+  currency: string;
+  rrule: string;
+  nextDue: string;
+  status: string;
+  due: boolean;
+}
+
+export interface SaveRecurringInput {
+  id?: string;
+  name: string;
+  accountId: string;
+  categoryId?: string;
+  amount: string;
+  rrule: string;
+  nextDue?: string;
+}
+
+export interface PostRecurringDto {
+  created: number;
+  rows: TxnDto[];
+}
+
+export interface ImportBatchDto {
+  id: string;
+  accountId: string | null;
+  source: string;
+  fileName: string | null;
+  rowCount: number;
+  status: string;
+  error: string | null;
+  importedAt: string;
+  liveCount: number;
+}
+
+export interface RestoreResultDto {
+  safetyBackup: string;
+  rowsInserted: number;
+  totalsMatch: boolean | null;
+  manifest: BackupInfoDto;
 }

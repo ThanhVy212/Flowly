@@ -244,6 +244,9 @@ a:hover {
   flex-direction: column;
   gap: 2px;
   font-size: 13.5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 .brand {
@@ -1243,6 +1246,7 @@ code {
     border-right: none;
     border-bottom: 1px solid var(--line);
     padding: 10px 12px;
+    overflow: visible;
   }
 
   .brand {

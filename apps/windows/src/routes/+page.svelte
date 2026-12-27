@@ -479,6 +479,7 @@
             <th>Tài khoản</th>
             <th class="num">Số tiền</th>
             <th>Trạng thái</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -506,11 +507,17 @@
                 <span class="badge {txn.status}">{txn.status === 'pending' ? 'Chờ duyệt' : 'Đã duyệt'}</span>
                 {#if txn.flag}<span class="badge flag" style="margin-left:4px">{txn.flag}</span>{/if}
               </td>
+              <td>
+                <a class="btn secondary small" href={`/transactions?edit=${txn.id}`}>Sửa</a>
+              </td>
             </tr>
           {/each}
         </tbody>
       </table>
     {/if}
+    <div style="margin-top:10px">
+      <a class="btn secondary small" href="/transactions">Xem tất cả giao dịch →</a>
+    </div>
   </section>
 
   <section class="panel">

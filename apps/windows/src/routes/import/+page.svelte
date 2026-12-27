@@ -6,10 +6,12 @@
     importStatement,
     isTauri,
     listAccounts,
+    listImportBatches,
     pickFile,
     pickSavePath,
     saveStatementProfile,
-    statementHead
+    statementHead,
+    undoImport
   } from '$lib/backend';
   import TxnDetails from '$lib/TxnDetails.svelte';
   import { formatDate, formatMoney, todayIso } from '$lib/format';
@@ -17,12 +19,14 @@
   import type {
     AccountDto,
     AmountConvention,
+    ImportBatchDto,
     ImportPreviewDto,
     ImportReportDto,
     StatementHeadDto
   } from '$lib/types';
 
   let accounts = $state<AccountDto[]>([]);
+  let batches = $state<ImportBatchDto[]>([]);
   let loading = $state(true);
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -291,11 +295,19 @@
     notice = null;
   }
 
+  async function loadBatches() {
+    try {
+      batches = await listImportBatches(50);
+    } catch (err) {
+      error = message(err);
+    }
+  }
+
   async function load() {
     loading = true;
     error = null;
     try {
-      accounts = await listAccounts();
+      [accounts, batches] = await Promise.all([listAccounts(), listImportBatches(50)]);
       if (!accountId || !accounts.some((account) => account.id === accountId)) {
         accountId = accounts[0]?.id ?? '';
       }
@@ -306,6 +318,72 @@
       error = message(err);
     } finally {
       loading = false;
+    }
+  }
+
+  function accountName(id: string | null): string {
+    if (!id) return '—';
+    return accounts.find((account) => account.id === id)?.name ?? '(tài khoản đã xoá)';
+  }
+
+  function formatImportedAt(value: string): string {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  }
+
+  function batchStatusLabel(status: string): string {
+    switch (status) {
+      case 'completed':
+        return 'Hoàn tất';
+      case 'undone':
+        return 'Đã hoàn tác';
+      case 'failed':
+        return 'Lỗi';
+      case 'partial':
+        return 'Một phần';
+      default:
+        return status;
+    }
+  }
+
+  async function undoBatch(batch: ImportBatchDto) {
+    error = null;
+    notice = null;
+    if (!isTauri) {
+      error = 'Chế độ xem trước: hoàn tác nhập cần app Tauri.';
+      return;
+    }
+    if (batch.liveCount <= 0) {
+      error = 'Đợt nhập này không còn giao dịch nào đang sống để hoàn tác.';
+      return;
+    }
+    const label = batch.fileName || `batch ${batch.id.slice(0, 8)}…`;
+    if (
+      !window.confirm(
+        `Hoàn tác đợt nhập “${label}”? ${batch.liveCount} giao dịch còn sống sẽ bị xoá mềm (vẫn giữ trong backup). Giao dịch chờ duyệt/đã sửa tay vẫn nằm trong đợt này.`
+      )
+    ) {
+      return;
+    }
+    busy = true;
+    try {
+      const count = await undoImport(batch.id);
+      notice = `Đã hoàn tác đợt nhập “${label}”: xoá mềm ${count} giao dịch.`;
+      report = null;
+      preview = null;
+      await loadBatches();
+      await app.refreshStatus();
+    } catch (err) {
+      error = message(err);
+    } finally {
+      busy = false;
     }
   }
 
@@ -801,6 +879,86 @@
 {/if}
 
 <section class="panel">
+  <div class="row-flex" style="justify-content:space-between">
+    <div>
+      <h2>Lịch sử đợt nhập</h2>
+      <div class="sub">
+        Mỗi lần nhập sao kê tạo một đợt. Hoàn tác sẽ xoá mềm các giao dịch còn sống của đợt
+        đó (giao dịch vẫn còn trong backup), giúp bạn làm lại khi map cột hoặc chọn nhầm file.
+      </div>
+    </div>
+    <button
+      class="btn secondary small"
+      type="button"
+      onclick={loadBatches}
+      disabled={busy || loading}
+    >
+      Tải lại
+    </button>
+  </div>
+
+  {#if loading}
+    <div class="empty">Đang tải lịch sử nhập…</div>
+  {:else if batches.length === 0}
+    <div class="empty">Chưa có đợt nhập sao kê nào.</div>
+  {:else}
+    <div class="table-scroll">
+      <table class="batch-table">
+        <thead>
+          <tr>
+            <th>Thời gian</th>
+            <th>File / nguồn</th>
+            <th>Tài khoản</th>
+            <th class="num">Số dòng</th>
+            <th class="num">Còn sống</th>
+            <th>Trạng thái</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each batches as batch (batch.id)}
+            <tr>
+              <td class="muted nowrap">{formatImportedAt(batch.importedAt)}</td>
+              <td>
+                <strong>{batch.fileName || '(không có tên file)'}</strong>
+                <div class="muted" style="font-size:11.5px">
+                  {batch.source} · {batch.id.slice(0, 8)}…
+                </div>
+                {#if batch.error}
+                  <div class="error-text" style="margin-top:2px">{batch.error}</div>
+                {/if}
+              </td>
+              <td class="muted">{accountName(batch.accountId)}</td>
+              <td class="num">{batch.rowCount}</td>
+              <td class="num">{batch.liveCount}</td>
+              <td>
+                <span
+                  class="badge"
+                  class:confirmed={batch.status === 'completed'}
+                  class:pending={batch.status !== 'completed'}
+                >
+                  {batchStatusLabel(batch.status)}
+                </span>
+              </td>
+              <td>
+                <button
+                  class="btn danger small"
+                  type="button"
+                  onclick={() => undoBatch(batch)}
+                  disabled={busy || batch.liveCount <= 0 || batch.status === 'undone'}
+                >
+                  Hoàn tác
+                </button>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
+</section>
+
+<section class="panel">
   <h2>Backup mã hoá</h2>
   <div class="sub">
     Backup dùng mật khẩu riêng, không phụ thuộc khoá SQLCipher. Mất mật khẩu = mất backup.
@@ -827,6 +985,9 @@
   .table-scroll {
     overflow-x: auto;
     margin-bottom: 0.5rem;
+  }
+  .batch-table {
+    min-width: 760px;
   }
   .map-table {
     font-size: 0.82rem;

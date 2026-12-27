@@ -272,6 +272,42 @@ pub struct SourceFlowReport {
     pub history: Vec<SourceFlowPoint>,
 }
 
+/// One category's share of spending counted against a budget (a budget on a
+/// parent category includes its children).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetCategoryUsage {
+    pub category_id: Option<Uuid>,
+    pub name: String,
+    pub spent_minor: i64,
+    pub transaction_count: i64,
+}
+
+/// Monthly budget vs actual confirmed spending. `spent_minor` counts
+/// confirmed, non-transfer, non-merged, non-deleted expenses (VND base) in
+/// `month`; `projected_minor` adds recurring rules that are still due later
+/// this month so the user sees an overspend risk before it happens.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetProgress {
+    pub budget_id: Uuid,
+    pub category_id: Option<Uuid>,
+    pub category_name: String,
+    pub start_date: String,
+    pub month: String,
+    pub limit_minor: i64,
+    pub spent_minor: i64,
+    pub remaining_minor: i64,
+    /// Rounded percentage of the limit spent (may exceed 100).
+    pub percent: i64,
+    pub over_budget: bool,
+    pub rollover: bool,
+    /// Active recurring expenses still due after today and inside the month.
+    pub recurring_forecast_minor: i64,
+    pub projected_minor: i64,
+    pub by_category: Vec<BudgetCategoryUsage>,
+}
+
 /// Balances per account: opening balance plus confirmed, non-merged, non-deleted
 /// rows. Pending rows are counted separately so the UI can show "3 chờ duyệt".
 pub fn account_balances(conn: &Connection, ledger_id: Uuid) -> Result<Vec<AccountBalance>> {
@@ -984,6 +1020,347 @@ pub fn source_flow_report(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForecastFreq {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+fn parse_simple_rrule(rrule: &str) -> Option<(ForecastFreq, i64)> {
+    let mut freq = None;
+    let mut interval = 1i64;
+    for token in rrule.split(';').map(str::trim).filter(|t| !t.is_empty()) {
+        let (key, value) = token.split_once('=')?;
+        match key.trim().to_ascii_uppercase().as_str() {
+            "FREQ" => {
+                freq = Some(match value.trim().to_ascii_uppercase().as_str() {
+                    "DAILY" => ForecastFreq::Daily,
+                    "WEEKLY" => ForecastFreq::Weekly,
+                    "MONTHLY" => ForecastFreq::Monthly,
+                    "YEARLY" => ForecastFreq::Yearly,
+                    _ => return None,
+                });
+            }
+            "INTERVAL" => {
+                interval = value.trim().parse().ok()?;
+                if !(1..=365).contains(&interval) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some((freq?, interval))
+}
+
+fn forecast_days_in_month(year: i32, month: time::Month) -> u8 {
+    match u8::from(month) {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        _ => 28,
+    }
+}
+
+/// Mirrors `xu_storage::repo::recurring::next_recurrence` for forecast math.
+fn forecast_next(date: time::Date, freq: ForecastFreq, interval: i64) -> Option<time::Date> {
+    use time::{Date, Duration, Month};
+    match freq {
+        ForecastFreq::Daily => date.checked_add(Duration::days(interval)),
+        ForecastFreq::Weekly => date.checked_add(Duration::days(7 * interval)),
+        ForecastFreq::Monthly => {
+            let total =
+                i64::from(date.year()) * 12 + i64::from(u8::from(date.month())) - 1 + interval;
+            let year = i32::try_from(total.div_euclid(12)).ok()?;
+            let month = Month::try_from(u8::try_from(total.rem_euclid(12) + 1).ok()?).ok()?;
+            let day = date.day().min(forecast_days_in_month(year, month));
+            Date::from_calendar_date(year, month, day).ok()
+        }
+        ForecastFreq::Yearly => {
+            let year = date.year().checked_add(i32::try_from(interval).ok()?)?;
+            let month = date.month();
+            let day = date.day().min(forecast_days_in_month(year, month));
+            Date::from_calendar_date(year, month, day).ok()
+        }
+    }
+}
+
+fn forecast_occurrences(
+    rrule: &str,
+    next_due: time::Date,
+    start: time::Date,
+    end: time::Date,
+) -> i64 {
+    let Some((freq, interval)) = parse_simple_rrule(rrule) else {
+        return 0;
+    };
+    let mut due = next_due;
+    let mut guard = 0;
+    while due < start && guard < 5_000 {
+        let Some(next) = forecast_next(due, freq, interval) else {
+            return 0;
+        };
+        due = next;
+        guard += 1;
+    }
+    let mut count = 0;
+    while due <= end && guard < 10_000 {
+        count += 1;
+        let Some(next) = forecast_next(due, freq, interval) else {
+            break;
+        };
+        due = next;
+        guard += 1;
+    }
+    count
+}
+
+/// Budget vs actual for one calendar month (`month` = `YYYY-MM`). For every
+/// category (and the whole ledger when `category_id` is `None`) the newest
+/// monthly budget starting on or before the month applies. A budget on a
+/// parent category counts its children's expenses. Transfers, pending,
+/// deleted and merged rows never count. `today` (`YYYY-MM-DD`) anchors the
+/// recurring forecast: only occurrences after today are still projected.
+pub fn budget_progress(
+    conn: &Connection,
+    ledger_id: Uuid,
+    month: &str,
+    today: &str,
+) -> Result<Vec<BudgetProgress>> {
+    use std::collections::HashMap;
+    use time::{Date, Duration, Month};
+
+    let (year_raw, month_raw) = month
+        .split_once('-')
+        .ok_or_else(|| AnalyticsError::Other(format!("tháng không hợp lệ: {month}")))?;
+    let year: i32 = year_raw
+        .parse()
+        .map_err(|_| AnalyticsError::Other(format!("tháng không hợp lệ: {month}")))?;
+    let month_number: u8 = month_raw
+        .parse()
+        .map_err(|_| AnalyticsError::Other(format!("tháng không hợp lệ: {month}")))?;
+    let first = Date::from_calendar_date(
+        year,
+        Month::try_from(month_number)
+            .map_err(|_| AnalyticsError::Other(format!("tháng không hợp lệ: {month}")))?,
+        1,
+    )
+    .map_err(|_| AnalyticsError::Other(format!("tháng không hợp lệ: {month}")))?;
+    let (next_year, next_month) = if month_number == 12 {
+        (year + 1, 1u8)
+    } else {
+        (year, month_number + 1)
+    };
+    let next_first = Date::from_calendar_date(next_year, Month::try_from(next_month).unwrap(), 1)
+        .map_err(|_| AnalyticsError::Other(format!("tháng không hợp lệ: {month}")))?;
+    let from = xu_domain::timeutil::date_to_string(first);
+    let to = xu_domain::timeutil::date_to_string(next_first - Duration::days(1));
+
+    // Categories (id → (parent_id, name)).
+    let mut categories: HashMap<Uuid, (Option<Uuid>, String)> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, parent_id, name FROM categories
+             WHERE ledger_id = ?1 AND deleted_at IS NULL",
+        )?;
+        let rows = stmt.query_map([ledger_id.to_string()], |row| {
+            Ok((
+                parse_uuid(row.get::<_, String>(0)?)?,
+                parse_opt_uuid(row.get::<_, Option<String>>(1)?)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, parent, name) = row?;
+            categories.insert(id, (parent, name));
+        }
+    }
+
+    // Newest applicable monthly budget per category key.
+    let mut effective: HashMap<Option<Uuid>, (Uuid, Option<Uuid>, String, i64, bool)> =
+        HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, category_id, start_date, limit_minor, rollover
+             FROM budgets
+             WHERE ledger_id = ?1 AND deleted_at IS NULL AND period = 'monthly'
+               AND substr(start_date, 1, 7) <= ?2
+             ORDER BY start_date ASC, created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![
+                ledger_id.to_string(),
+                format!("{year:04}-{month_number:02}")
+            ],
+            |row| {
+                Ok((
+                    parse_uuid(row.get::<_, String>(0)?)?,
+                    parse_opt_uuid(row.get::<_, Option<String>>(1)?)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)? != 0,
+                ))
+            },
+        )?;
+        for row in rows {
+            let (id, category_id, start_date, limit_minor, rollover) = row?;
+            effective.insert(
+                category_id,
+                (id, category_id, start_date, limit_minor, rollover),
+            );
+        }
+    }
+    if effective.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Confirmed expenses in the month, in VND.
+    let mut expenses: Vec<(Option<Uuid>, i64)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT category_id, COALESCE(base_amount_minor, amount_minor)
+             FROM transactions
+             WHERE ledger_id = ?1 AND status = 'confirmed' AND deleted_at IS NULL
+               AND merged_into_id IS NULL AND transfer_group_id IS NULL
+               AND occurred_date BETWEEN ?2 AND ?3
+               AND COALESCE(base_amount_minor, amount_minor) < 0",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![ledger_id.to_string(), from, to], |row| {
+            Ok((
+                parse_opt_uuid(row.get::<_, Option<String>>(0)?)?,
+                row.get::<_, i64>(1)?,
+            ))
+        })?;
+        for row in rows {
+            let (category, base) = row?;
+            expenses.push((category, -base));
+        }
+    }
+
+    // Active recurring VND expenses for the forecast.
+    let mut rules: Vec<(Option<Uuid>, i64, String, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT category_id, amount_minor, rrule, next_due FROM recurring
+             WHERE ledger_id = ?1 AND deleted_at IS NULL AND status = 'active'
+               AND amount_minor < 0 AND currency = 'VND'",
+        )?;
+        let rows = stmt.query_map([ledger_id.to_string()], |row| {
+            Ok((
+                parse_opt_uuid(row.get::<_, Option<String>>(0)?)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            rules.push(row?);
+        }
+    }
+
+    let today = xu_domain::timeutil::parse_date(today)
+        .map_err(|error| AnalyticsError::Other(format!("ngày hiện tại không hợp lệ: {error}")))?;
+    let forecast_start = if today < first {
+        Some(first)
+    } else if today < next_first - Duration::days(1) {
+        Some(today + Duration::days(1))
+    } else {
+        None
+    };
+
+    let in_scope = |budget_category: Option<Uuid>, category: Option<Uuid>| -> bool {
+        match budget_category {
+            None => true,
+            Some(parent) => {
+                category == Some(parent)
+                    || category
+                        .and_then(|id| categories.get(&id))
+                        .and_then(|(parent_id, _)| *parent_id)
+                        == Some(parent)
+            }
+        }
+    };
+
+    let mut out = Vec::with_capacity(effective.len());
+    for (budget_id, budget_category, start_date, limit_minor, rollover) in effective.into_values() {
+        let mut spent = 0i64;
+        let mut breakdown: HashMap<Option<Uuid>, (i64, i64)> = HashMap::new();
+        for (category, amount) in &expenses {
+            if !in_scope(budget_category, *category) {
+                continue;
+            }
+            spent = spent.saturating_add(*amount);
+            let entry = breakdown.entry(*category).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(*amount);
+            entry.1 += 1;
+        }
+        let forecast = match forecast_start {
+            Some(start) => rules
+                .iter()
+                .filter(|(category, ..)| in_scope(budget_category, *category))
+                .map(|(_, amount, rrule, next_due)| {
+                    let Ok(due) = xu_domain::timeutil::parse_date(next_due) else {
+                        return 0;
+                    };
+                    forecast_occurrences(rrule, due, start, next_first - Duration::days(1))
+                        * amount.abs()
+                })
+                .sum(),
+            None => 0,
+        };
+        let remaining = limit_minor - spent;
+        let percent = if limit_minor > 0 {
+            ((i128::from(spent) * 100 + i128::from(limit_minor) / 2) / i128::from(limit_minor))
+                as i64
+        } else {
+            0
+        };
+        let mut by_category: Vec<BudgetCategoryUsage> = breakdown
+            .into_iter()
+            .map(
+                |(category, (spent_minor, transaction_count))| BudgetCategoryUsage {
+                    category_id: category,
+                    name: category
+                        .and_then(|id| categories.get(&id).map(|(_, name)| name.clone()))
+                        .unwrap_or_else(|| "Chưa phân loại".into()),
+                    spent_minor,
+                    transaction_count,
+                },
+            )
+            .collect();
+        by_category.sort_by(|a, b| {
+            b.spent_minor
+                .cmp(&a.spent_minor)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        out.push(BudgetProgress {
+            budget_id,
+            category_id: budget_category,
+            category_name: budget_category
+                .and_then(|id| categories.get(&id).map(|(_, name)| name.clone()))
+                .unwrap_or_else(|| "Tổng chi tiêu".into()),
+            start_date,
+            month: format!("{year:04}-{month_number:02}"),
+            limit_minor,
+            spent_minor: spent,
+            remaining_minor: remaining,
+            percent,
+            over_budget: spent > limit_minor,
+            rollover,
+            recurring_forecast_minor: forecast,
+            projected_minor: spent + forecast,
+            by_category,
+        });
+    }
+    out.sort_by(|a, b| {
+        (a.category_id.is_some(), &a.category_name)
+            .cmp(&(b.category_id.is_some(), &b.category_name))
+    });
+    Ok(out)
+}
+
 /// Confirmed business expenses in a range, oldest first, plus the totals the
 /// accountant export needs. `vat_minor` is included in `amount_minor`.
 pub fn business_report(
@@ -1170,6 +1547,97 @@ pub fn business_report_csv(report: &BusinessReport) -> String {
         report.total_minor.to_string(),
         String::new(),
         report.reimbursable_minor.to_string(),
+        String::new(),
+    ];
+    out.push_str(&totals.map(|field| csv_escape(&field)).join(","));
+    out.push_str("\r\n");
+    out
+}
+
+/// Personal spending/income detail for one week or month as CSV (UTF-8 BOM,
+/// CRLF for Excel). One row per confirmed non-transfer transaction with its
+/// category, account, scope, original currency/amount, FX rate, VND income or
+/// expense, VAT and invoice/partner info, plus a totals row matching the
+/// on-screen report totals.
+pub fn source_flow_csv(report: &SourceFlowReport) -> String {
+    let mut out = String::from("\u{feff}");
+    out.push_str(
+        "Ngày,Diễn giải,Danh mục,Tài khoản,Phân loại,Loại tiền gốc,Số tiền gốc,\
+         Tỷ giá (VND/1 ngoại tệ),Thu (VND),Chi (VND),VAT (VND),Số hóa đơn,Đối tác\r\n",
+    );
+    let mut total_income = 0i64;
+    let mut total_expense = 0i64;
+    let mut total_vat = 0i64;
+    for txn in &report.transactions {
+        let currency = xu_domain::money::Currency::new(&txn.currency).ok();
+        let original = format_original_abs(txn.amount_minor, currency.as_ref());
+        let rate = match (txn.fx_rate_num, txn.fx_rate_den) {
+            (Some(num), Some(den)) => format_rate(num, den),
+            _ => String::new(),
+        };
+        let mut income = String::new();
+        let mut expense = String::new();
+        if txn.base_amount_minor >= 0 {
+            income = txn.base_amount_minor.to_string();
+            total_income = total_income.saturating_add(txn.base_amount_minor);
+        } else {
+            expense = (-txn.base_amount_minor).to_string();
+            total_expense = total_expense.saturating_add(-txn.base_amount_minor);
+        }
+        let vat_vnd = match (
+            txn.vat_minor,
+            currency.as_ref(),
+            txn.fx_rate_num,
+            txn.fx_rate_den,
+        ) {
+            (Some(vat), Some(ccy), _, _) if ccy.code() == xu_domain::money::Currency::VND => vat,
+            (Some(vat), Some(ccy), Some(num), Some(den)) if (num > 0 && den > 0) => {
+                xu_domain::money::convert_to_vnd(vat, ccy, num, den).unwrap_or(0)
+            }
+            (Some(vat), _, _, _) => vat,
+            (None, ..) => 0,
+        };
+        total_vat = total_vat.saturating_add(vat_vnd);
+        let scope = match txn.scope.as_deref() {
+            Some("personal") => "Cá nhân",
+            Some("business") => "Kinh doanh",
+            _ => "",
+        };
+        let fields = [
+            dmy(&txn.occurred_date),
+            txn.note.clone().unwrap_or_default(),
+            txn.category_name.clone().unwrap_or_default(),
+            txn.account_name.clone(),
+            scope.to_string(),
+            txn.currency.clone(),
+            original,
+            rate,
+            income,
+            expense,
+            if txn.vat_minor.is_some() {
+                vat_vnd.to_string()
+            } else {
+                String::new()
+            },
+            txn.invoice_number.clone().unwrap_or_default(),
+            txn.business_party.clone().unwrap_or_default(),
+        ];
+        out.push_str(&fields.map(|field| csv_escape(&field)).join(","));
+        out.push_str("\r\n");
+    }
+    let totals = [
+        "TỔNG CỘNG".to_string(),
+        report.label.clone(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        total_income.to_string(),
+        total_expense.to_string(),
+        total_vat.to_string(),
+        String::new(),
         String::new(),
     ];
     out.push_str(&totals.map(|field| csv_escape(&field)).join(","));
@@ -2001,5 +2469,206 @@ mod tests {
             .unwrap();
         assert_eq!(usd_drift.computed_minor, 98_000);
         assert_eq!(usd_drift.delta_minor, 0);
+    }
+
+    #[test]
+    fn budget_progress_counts_children_and_forecasts_recurring() {
+        let (db, ledger, account) = fixture();
+        let food = db.find_category(ledger, "Ăn uống").unwrap().unwrap();
+        let market = db.find_category(ledger, "Đi chợ").unwrap().unwrap();
+        assert_eq!(
+            market.parent_id,
+            Some(food.id),
+            "Đi chợ is a child of Ăn uống"
+        );
+        // Child-category expense counts toward the parent budget.
+        db.create_transaction(
+            ledger,
+            NewTransaction::new(account, -100_000)
+                .category(market.id)
+                .occurred_date("2026-12-10")
+                .status(Status::Confirmed),
+        )
+        .unwrap();
+        // Active recurring bill still due later this month.
+        db.create_recurring(
+            ledger,
+            xu_storage::NewRecurring {
+                name: "Internet".into(),
+                account_id: account,
+                category_id: Some(food.id),
+                amount_minor: -220_000,
+                rrule: "FREQ=MONTHLY".into(),
+                next_due: "2026-12-20".into(),
+            },
+        )
+        .unwrap();
+        // A second rule on another category with next_due already past: it is
+        // not projected again (only occurrences after today are forecast).
+        db.create_account(ledger, NewAccount::new("MoMo", AccountType::Ewallet, "VND"))
+            .unwrap();
+        let momo = db
+            .list_accounts(ledger, false)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "MoMo")
+            .unwrap();
+        db.create_recurring(
+            ledger,
+            xu_storage::NewRecurring {
+                name: "Điện thoại".into(),
+                account_id: momo.id,
+                category_id: None,
+                amount_minor: -50_000,
+                rrule: "FREQ=MONTHLY".into(),
+                next_due: "2026-12-05".into(),
+            },
+        )
+        .unwrap();
+
+        let food_budget = db
+            .create_budget(
+                ledger,
+                xu_storage::NewBudget {
+                    category_id: Some(food.id),
+                    period: "monthly".into(),
+                    start_date: "2026-12-01".into(),
+                    limit_minor: 200_000,
+                    currency: "VND".into(),
+                    rollover: false,
+                },
+            )
+            .unwrap();
+        db.create_budget(
+            ledger,
+            xu_storage::NewBudget {
+                category_id: None,
+                period: "monthly".into(),
+                start_date: "2026-12-01".into(),
+                limit_minor: 300_000,
+                currency: "VND".into(),
+                rollover: true,
+            },
+        )
+        .unwrap();
+        // Old and future budgets must be ignored for December 2026.
+        db.create_budget(
+            ledger,
+            xu_storage::NewBudget {
+                category_id: Some(food.id),
+                period: "monthly".into(),
+                start_date: "2026-10-01".into(),
+                limit_minor: 9_999_999,
+                currency: "VND".into(),
+                rollover: false,
+            },
+        )
+        .unwrap();
+        db.create_budget(
+            ledger,
+            xu_storage::NewBudget {
+                category_id: Some(market.id),
+                period: "monthly".into(),
+                start_date: "2027-01-01".into(),
+                limit_minor: 111_000,
+                currency: "VND".into(),
+                rollover: false,
+            },
+        )
+        .unwrap();
+
+        let progress = budget_progress(db.conn(), ledger, "2026-12", "2026-12-15").unwrap();
+        assert_eq!(progress.len(), 2);
+        // Total budget first.
+        let total = &progress[0];
+        assert_eq!(total.category_id, None);
+        assert_eq!(total.category_name, "Tổng chi tiêu");
+        assert_eq!(total.limit_minor, 300_000);
+        // Dec expenses: 45k + 100k (Ăn uống) + 100k (Đi chợ); pending and Nov excluded.
+        assert_eq!(total.spent_minor, 245_000);
+        assert_eq!(total.remaining_minor, 55_000);
+        assert_eq!(total.percent, 82);
+        assert!(!total.over_budget);
+        // Recurring forecast after 2026-12-15: Internet 220k on Dec 20; the
+        // phone rule's next_due (Dec 5) is already past so it is not projected.
+        assert_eq!(total.recurring_forecast_minor, 220_000);
+        assert_eq!(total.projected_minor, 465_000);
+        assert!(total.rollover);
+        // Breakdown: Ăn uống 145k, Đi chợ 100k (children kept separate).
+        assert_eq!(total.by_category.len(), 2);
+        assert_eq!(total.by_category[0].category_id, Some(food.id));
+        assert_eq!(total.by_category[0].spent_minor, 145_000);
+        assert_eq!(total.by_category[1].category_id, Some(market.id));
+        assert_eq!(total.by_category[1].spent_minor, 100_000);
+
+        let food_progress = &progress[1];
+        assert_eq!(food_progress.budget_id, food_budget.id);
+        assert_eq!(food_progress.category_id, Some(food.id));
+        assert_eq!(food_progress.limit_minor, 200_000);
+        assert_eq!(food_progress.spent_minor, 245_000);
+        assert_eq!(food_progress.remaining_minor, -45_000);
+        assert_eq!(food_progress.percent, 123);
+        assert!(food_progress.over_budget);
+        assert_eq!(food_progress.recurring_forecast_minor, 220_000);
+        assert_eq!(food_progress.projected_minor, 465_000);
+
+        // Past month: only the older food budget (from October) applies; the
+        // unclassified November expense is outside its scope and nothing is
+        // forecast for a month that already ended.
+        let november = budget_progress(db.conn(), ledger, "2026-11", "2026-12-15").unwrap();
+        assert_eq!(november.len(), 1);
+        assert_eq!(november[0].category_id, Some(food.id));
+        assert_eq!(november[0].limit_minor, 9_999_999);
+        assert_eq!(november[0].spent_minor, 0);
+        assert_eq!(november[0].recurring_forecast_minor, 0);
+        // No budgets in a month before any start_date.
+        assert!(
+            budget_progress(db.conn(), ledger, "2026-09", "2026-12-15")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(budget_progress(db.conn(), ledger, "bad", "2026-12-15").is_err());
+    }
+
+    #[test]
+    fn source_flow_csv_lists_each_transaction_and_totals() {
+        let (db, ledger, _) = fixture();
+        let report =
+            source_flow_report(db.conn(), ledger, FlowPeriodKind::Month, "2026-12-15", 1).unwrap();
+        let csv = source_flow_csv(&report);
+        assert!(csv.starts_with('\u{feff}'));
+        let lines: Vec<&str> = csv
+            .trim_start_matches('\u{feff}')
+            .split("\r\n")
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(lines.len(), 5, "header + 3 transactions + totals: {csv}");
+        assert!(lines[0].contains("Ngày,Diễn giải,Danh mục,Tài khoản"));
+        assert!(lines[1].starts_with("02/12/2026,"));
+        assert!(lines[1].contains(",Ăn uống,"));
+        assert!(lines[1].contains(",,VND,"));
+        assert!(lines[1].ends_with(",,45000,,,"), "{}", lines[1]);
+        let salary = lines.iter().find(|l| l.contains("10000000")).unwrap();
+        assert!(salary.contains("02/12/2026") == false);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("45000") && l.contains("Ăn uống"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("100000") && l.contains("Ăn uống"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("05/12/2026") && l.contains(",10000000,,"))
+        );
+        let totals = lines.last().unwrap();
+        assert!(totals.starts_with("TỔNG CỘNG,"));
+        assert!(totals.contains(",10000000,145000,0,,"), "{totals}");
+        assert!(!csv.contains("999000"));
+        assert!(!csv.contains("55000"));
     }
 }

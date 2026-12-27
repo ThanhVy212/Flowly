@@ -15,9 +15,9 @@ use tauri::State;
 use uuid::Uuid;
 
 use xu_analytics::{
-    FlowPeriodKind, account_balances, business_report, business_report_csv, cashflow,
-    checkpoint_drift, monthly_scope_series, net_worth, pending_summary, scope_split,
-    source_flow_report, top_categories,
+    FlowPeriodKind, account_balances, budget_progress, business_report, business_report_csv,
+    cashflow, checkpoint_drift, monthly_scope_series, net_worth, pending_summary, scope_split,
+    source_flow_csv, source_flow_report, top_categories,
 };
 use xu_categorize::{RuleInput, build_default_rules, matching_rule};
 use xu_domain::account::AccountType;
@@ -29,7 +29,8 @@ use xu_ingest::notification::parse_notification as parse_bank_notification;
 use xu_ingest::service::Ingestor;
 use xu_ingest::statement::{AmountConvention, ColumnMap, StatementProfile, read_statement_file};
 use xu_storage::{
-    Db, Ledger, NewAccount, NewCheckpoint, NewTransaction, TxnQuery, meta_get, meta_set,
+    Db, Ledger, NewAccount, NewBudget, NewCheckpoint, NewRecurring, NewTransaction, NewTransfer,
+    TransactionEdit, TxnQuery, meta_get, meta_set,
 };
 
 const KEY_ENV: &str = "XU_DB_KEY";
@@ -166,6 +167,10 @@ struct AccountDto {
     account_type: String,
     currency: String,
     opening_minor: i64,
+    opening_date: String,
+    institution: Option<String>,
+    last4: Option<String>,
+    archived: bool,
     balance_minor: i64,
     pending_count: i64,
 }
@@ -221,6 +226,7 @@ struct TxnDto {
     details: Option<TransactionDetails>,
     status: String,
     category: Option<String>,
+    category_id: Option<String>,
     scope: Option<String>,
     business_party: Option<String>,
     invoice_number: Option<String>,
@@ -228,6 +234,8 @@ struct TxnDto {
     reimbursable: bool,
     reported_at: Option<String>,
     flag: Option<String>,
+    /// Transfer group when this row is one leg of an internal transfer.
+    transfer_group_id: Option<String>,
     /// True when a compressed receipt image is stored for this transaction.
     has_receipt_image: bool,
 }
@@ -248,6 +256,7 @@ struct CategoryDto {
     kind: String,
     parent_id: Option<String>,
     scope: Option<String>,
+    sort_order: i64,
 }
 
 #[derive(Serialize)]
@@ -490,9 +499,10 @@ fn account_dtos(db: &Db, ledger_id: Uuid) -> Result<Vec<AccountDto>> {
     let balances = account_balances(db.conn(), ledger_id)?;
     let mut out = Vec::with_capacity(balances.len());
     for balance in balances {
-        let account_type = accounts
+        let source = accounts
             .iter()
-            .find(|account| account.id == balance.account_id)
+            .find(|account| account.id == balance.account_id);
+        let account_type = source
             .map(|account| account.account_type.as_str().to_string())
             .unwrap_or_else(|| "bank".to_string());
         out.push(AccountDto {
@@ -501,6 +511,12 @@ fn account_dtos(db: &Db, ledger_id: Uuid) -> Result<Vec<AccountDto>> {
             account_type,
             currency: balance.currency,
             opening_minor: balance.opening_minor,
+            opening_date: source
+                .map(|account| account.opening_date.clone())
+                .unwrap_or_default(),
+            institution: source.and_then(|account| account.institution.clone()),
+            last4: source.and_then(|account| account.last4.clone()),
+            archived: source.is_some_and(|account| account.is_archived),
             balance_minor: balance.balance_minor,
             pending_count: balance.pending_transactions,
         });
@@ -544,6 +560,7 @@ fn txn_dtos(
             details: txn.details(),
             status: txn.status.as_str().to_string(),
             category: txn.category_id.and_then(|id| categories.get(&id).cloned()),
+            category_id: txn.category_id.map(|id| id.to_string()),
             scope: txn.scope.map(|scope| scope.as_str().to_string()),
             business_party: txn.business_party.clone(),
             invoice_number: txn.invoice_number.clone(),
@@ -555,6 +572,7 @@ fn txn_dtos(
                 (_, Some(_)) => Some("nghi trùng".to_string()),
                 _ => None,
             },
+            transfer_group_id: txn.transfer_group_id.map(|id| id.to_string()),
             has_receipt_image: with_image.contains(&txn.id),
         })
         .collect())
@@ -702,6 +720,7 @@ fn list_categories(state: State<'_, AppState>) -> std::result::Result<Vec<Catego
                 kind: category.kind,
                 parent_id: category.parent_id.map(|id| id.to_string()),
                 scope: category.scope,
+                sort_order: category.sort_order,
             })
             .collect())
     })
@@ -735,7 +754,7 @@ fn add_account(
                 currency: currency_code.code().to_string(),
                 opening_balance_minor: opening_minor,
                 opening_date: now_local_date_string(),
-                institution,
+                institution: institution.filter(|value| !value.trim().is_empty()),
                 last4: last4.filter(|value| !value.trim().is_empty()),
             },
         )?;
@@ -745,6 +764,10 @@ fn add_account(
             account_type: account.account_type.as_str().to_string(),
             currency: account.currency,
             opening_minor,
+            opening_date: account.opening_date,
+            institution: account.institution,
+            last4: account.last4,
+            archived: false,
             balance_minor: opening_minor,
             pending_count: 0,
         })
@@ -1550,6 +1573,927 @@ fn create_backup(
 }
 
 // ---------------------------------------------------------------------------
+// Transaction search/edit, transfers, manage, budgets, recurring, import
+// history, backup verify/restore, personal CSV export
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TxnPageDto {
+    rows: Vec<TxnDto>,
+    total: i64,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct SearchTxnInput {
+    text: Option<String>,
+    status: Option<String>,
+    account_id: Option<String>,
+    category_id: Option<String>,
+    uncategorized: Option<bool>,
+    scope: Option<String>,
+    from_date: Option<String>,
+    to_date: Option<String>,
+    has_image: Option<bool>,
+    merged: Option<bool>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateTxnInput {
+    id: String,
+    account_id: Option<String>,
+    amount: String,
+    date: String,
+    note: Option<String>,
+    category_id: Option<String>,
+    scope: Option<String>,
+    business_party: Option<String>,
+    invoice_number: Option<String>,
+    vat: Option<String>,
+    #[serde(default)]
+    reimbursable: bool,
+    currency: Option<String>,
+    fx_rate: Option<String>,
+    details: Option<TransactionDetails>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferInput {
+    from_account_id: String,
+    to_account_id: String,
+    amount: String,
+    to_amount: Option<String>,
+    date: Option<String>,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateAccountInput {
+    id: String,
+    name: String,
+    account_type: String,
+    opening_balance: String,
+    opening_date: Option<String>,
+    institution: Option<String>,
+    last4: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveBudgetInput {
+    id: Option<String>,
+    category_id: Option<String>,
+    limit: String,
+    start_date: Option<String>,
+    rollover: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecurringDto {
+    id: String,
+    name: String,
+    account_id: String,
+    account_name: String,
+    category_id: Option<String>,
+    category_name: Option<String>,
+    amount_minor: i64,
+    currency: String,
+    rrule: String,
+    next_due: String,
+    status: String,
+    /// Active rule whose `next_due` is on or before today.
+    due: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveRecurringInput {
+    id: Option<String>,
+    name: String,
+    account_id: String,
+    category_id: Option<String>,
+    amount: String,
+    rrule: String,
+    next_due: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PostRecurringDto {
+    created: usize,
+    rows: Vec<TxnDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportBatchDto {
+    id: String,
+    account_id: Option<String>,
+    source: String,
+    file_name: Option<String>,
+    row_count: i64,
+    status: String,
+    error: Option<String>,
+    imported_at: String,
+    /// Transactions from this batch that are still live (not deleted/merged).
+    live_count: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreResultDto {
+    /// Backup of the pre-restore data written into `%APPDATA%/xu/backups`.
+    safety_backup: String,
+    rows_inserted: u64,
+    totals_match: Option<bool>,
+    manifest: BackupInfoDto,
+}
+
+fn clean_opt(value: Option<String>) -> Option<String> {
+    value
+        .map(|raw| raw.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn normalize_date(raw: &str) -> Result<String> {
+    let parsed =
+        parse_date(raw.trim()).map_err(|error| anyhow!("ngày không hợp lệ ({raw}): {error}"))?;
+    Ok(date_to_string(parsed))
+}
+
+fn local_date_or_default(raw: Option<String>) -> Result<String> {
+    match clean_opt(raw) {
+        Some(value) => normalize_date(&value),
+        None => Ok(now_local_date_string()),
+    }
+}
+
+fn category_scope(raw: Option<String>) -> Result<Option<String>> {
+    match raw.as_deref().map(str::trim).unwrap_or("") {
+        "" | "shared" => Ok(None),
+        "personal" => Ok(Some("personal".to_string())),
+        "business" => Ok(Some("business".to_string())),
+        other => bail!("phạm vi danh mục không hợp lệ: {other}"),
+    }
+}
+
+fn ledger_txn(db: &Db, ledger_id: Uuid, raw: &str) -> Result<xu_domain::transaction::Transaction> {
+    let id = parse_uuid(raw)?;
+    let txn = db
+        .get_transaction(id)?
+        .ok_or_else(|| anyhow!("không thấy giao dịch {raw}"))?;
+    if txn.ledger_id != ledger_id {
+        bail!("giao dịch không thuộc sổ này");
+    }
+    Ok(txn)
+}
+
+fn category_dto(category: xu_storage::Category) -> CategoryDto {
+    CategoryDto {
+        id: category.id.to_string(),
+        name: category.name,
+        kind: category.kind,
+        parent_id: category.parent_id.map(|id| id.to_string()),
+        scope: category.scope,
+        sort_order: category.sort_order,
+    }
+}
+
+fn backup_info(manifest: &xu_backup::format::BackupManifest) -> BackupInfoDto {
+    BackupInfoDto {
+        created_at: manifest.created_at.clone(),
+        transaction_count: manifest.transaction_count,
+        pending_count: manifest.pending_count,
+        totals_minor: manifest.totals_minor.clone(),
+    }
+}
+
+#[tauri::command]
+fn search_transactions(
+    state: State<'_, AppState>,
+    query: SearchTxnInput,
+) -> std::result::Result<TxnPageDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let status = match clean_opt(query.status).as_deref() {
+            None => None,
+            Some("pending") => Some(Status::Pending),
+            Some("confirmed") => Some(Status::Confirmed),
+            Some(other) => bail!("trạng thái giao dịch không hợp lệ: {other}"),
+        };
+        let scope = match clean_opt(query.scope).as_deref() {
+            None => None,
+            Some("personal") => Some(ExpenseScope::Personal),
+            Some("business") => Some(ExpenseScope::Business),
+            Some(other) => bail!("phân loại không hợp lệ: {other}"),
+        };
+        let filter = TxnQuery {
+            status,
+            account_id: clean_opt(query.account_id)
+                .map(|raw| parse_uuid(&raw))
+                .transpose()?,
+            category_id: clean_opt(query.category_id)
+                .map(|raw| parse_uuid(&raw))
+                .transpose()?,
+            scope,
+            from_date: clean_opt(query.from_date)
+                .map(|raw| normalize_date(&raw))
+                .transpose()?,
+            to_date: clean_opt(query.to_date)
+                .map(|raw| normalize_date(&raw))
+                .transpose()?,
+            text: clean_opt(query.text),
+            uncategorized: query.uncategorized.unwrap_or(false),
+            has_image: query.has_image.unwrap_or(false),
+            merged: query.merged.unwrap_or(false),
+            limit: query.limit.unwrap_or(50).clamp(1, 200),
+            offset: query.offset.unwrap_or(0),
+        };
+        let total = db.count_transactions(ledger.id, &filter)?;
+        let txns = db.query_transactions(ledger.id, &filter)?;
+        Ok(TxnPageDto {
+            rows: txn_dtos(db, ledger.id, &txns)?,
+            total,
+        })
+    })
+}
+
+#[tauri::command]
+fn get_transaction(state: State<'_, AppState>, id: String) -> std::result::Result<TxnDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let txn = ledger_txn(db, ledger.id, &id)?;
+        Ok(txn_dtos(db, ledger.id, &[txn])?.remove(0))
+    })
+}
+
+#[tauri::command]
+fn update_transaction(
+    state: State<'_, AppState>,
+    input: UpdateTxnInput,
+) -> std::result::Result<TxnDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let existing = ledger_txn(db, ledger.id, &input.id)?;
+        let account_id = match clean_opt(input.account_id) {
+            Some(raw) => parse_uuid(&raw)?,
+            None => existing.account_id,
+        };
+        let account = db
+            .get_account(account_id)?
+            .filter(|account| account.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy tài khoản {account_id}"))?;
+        let requested_currency =
+            clean_opt(input.currency).unwrap_or_else(|| existing.currency.clone());
+        let currency = Currency::new(&requested_currency)?;
+        if currency.code() != account.currency && account.currency != Currency::VND {
+            bail!(
+                "tài khoản {} dùng {} — chỉ tài khoản VND mới nhập được ngoại tệ khác",
+                account.name,
+                account.currency
+            );
+        }
+        let amount_minor = parse_amount_minor(input.amount.trim(), &currency)
+            .ok_or_else(|| anyhow!("không đọc được số tiền: {}", input.amount))?;
+        if amount_minor == 0 {
+            bail!("số tiền phải khác 0");
+        }
+        let date = normalize_date(&input.date)?;
+        let fx_fraction = if currency.code() == Currency::VND {
+            None
+        } else {
+            match clean_opt(input.fx_rate) {
+                Some(raw) => Some(parse_rate_fraction(&raw).ok_or_else(|| {
+                    anyhow!("tỷ giá không hợp lệ: {raw} — ví dụ 25400 hoặc 25400,5")
+                })?),
+                None => match (existing.fx_rate_num, existing.fx_rate_den) {
+                    (Some(num), Some(den)) if existing.currency == currency.code() => {
+                        Some((num, den))
+                    }
+                    _ => bail!(
+                        "cần nhập tỷ giá VND cho 1 {} (ví dụ 25400)",
+                        currency.code()
+                    ),
+                },
+            }
+        };
+        let vat_minor = match clean_opt(input.vat) {
+            Some(raw) => {
+                let value = parse_amount_minor(raw.trim(), &currency)
+                    .ok_or_else(|| anyhow!("không đọc được VAT: {raw}"))?;
+                Some(value.abs())
+            }
+            None => None,
+        };
+        let category_id = clean_opt(input.category_id)
+            .map(|raw| parse_uuid(&raw))
+            .transpose()?;
+        let scope = match input.scope {
+            Some(raw) => parse_scope(&raw)?,
+            None => existing.scope,
+        };
+        let details = match input.details {
+            Some(details) if !details.is_empty() => Some(details),
+            Some(_) => None,
+            None => existing.details(),
+        };
+        let edit = TransactionEdit {
+            account_id,
+            amount_minor,
+            currency: Some(currency.code().to_string()),
+            fx_rate_num: fx_fraction.map(|fraction| fraction.0),
+            fx_rate_den: fx_fraction.map(|fraction| fraction.1),
+            occurred_date: date,
+            category_id,
+            note: clean_opt(input.note),
+            details,
+            scope,
+            business_party: clean_opt(input.business_party),
+            invoice_number: clean_opt(input.invoice_number),
+            vat_minor,
+            reimbursable: input.reimbursable,
+        };
+        let updated = db.update_transaction(existing.id, edit)?;
+        Ok(txn_dtos(db, ledger.id, &[updated])?.remove(0))
+    })
+}
+
+#[tauri::command]
+fn merge_transactions(
+    state: State<'_, AppState>,
+    survivor_id: String,
+    merged_id: String,
+) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let survivor = ledger_txn(db, ledger.id, &survivor_id)?;
+        let merged = ledger_txn(db, ledger.id, &merged_id)?;
+        if survivor.id == merged.id {
+            bail!("không thể gộp giao dịch với chính nó");
+        }
+        if survivor.deleted_at.is_some() || merged.deleted_at.is_some() {
+            bail!("giao dịch đã xoá hoặc đã gộp không thể gộp tiếp");
+        }
+        db.merge_transactions(survivor.id, merged.id)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn unmerge_transaction(
+    state: State<'_, AppState>,
+    merged_id: String,
+) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let merged = ledger_txn(db, ledger.id, &merged_id)?;
+        db.unmerge_transaction(merged.id)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn create_transfer(
+    state: State<'_, AppState>,
+    input: TransferInput,
+) -> std::result::Result<Vec<TxnDto>, String> {
+    with_db(&state, |db, ledger, _| {
+        let from_id = parse_uuid(&input.from_account_id)?;
+        let to_id = parse_uuid(&input.to_account_id)?;
+        let from_account = db
+            .get_account(from_id)?
+            .filter(|account| account.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy tài khoản nguồn"))?;
+        let to_account = db
+            .get_account(to_id)?
+            .filter(|account| account.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy tài khoản đích"))?;
+        let from_ccy = Currency::new(&from_account.currency)?;
+        let to_ccy = Currency::new(&to_account.currency)?;
+        let from_abs = parse_amount_minor(input.amount.trim(), &from_ccy)
+            .ok_or_else(|| anyhow!("không đọc được số tiền chuyển: {}", input.amount))?
+            .abs();
+        if from_abs == 0 {
+            bail!("số tiền chuyển phải lớn hơn 0");
+        }
+        let to_abs = if from_ccy == to_ccy {
+            from_abs
+        } else {
+            let raw = clean_opt(input.to_amount).ok_or_else(|| {
+                anyhow!(
+                    "chuyển khoản khác loại tiền cần nhập số tiền nhận được ({})",
+                    to_ccy.code()
+                )
+            })?;
+            let value = parse_amount_minor(raw.trim(), &to_ccy)
+                .ok_or_else(|| anyhow!("không đọc được số tiền nhận: {raw}"))?
+                .abs();
+            if value == 0 {
+                bail!("số tiền nhận phải lớn hơn 0");
+            }
+            value
+        };
+        let date = local_date_or_default(input.date)?;
+        let (from_leg, to_leg, _) = db.create_transfer(
+            ledger.id,
+            NewTransfer {
+                from_account_id: from_id,
+                to_account_id: to_id,
+                from_amount_minor: -from_abs,
+                to_amount_minor: to_abs,
+                occurred_date: date,
+                note: clean_opt(input.note),
+            },
+        )?;
+        txn_dtos(db, ledger.id, &[from_leg, to_leg])
+    })
+}
+
+#[tauri::command]
+fn unlink_transfer(state: State<'_, AppState>, id: String) -> std::result::Result<usize, String> {
+    with_db(&state, |db, ledger, _| {
+        let txn = ledger_txn(db, ledger.id, &id)?;
+        Ok(db.unlink_transfer(txn.id)?)
+    })
+}
+
+#[tauri::command]
+fn add_category(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+    parent_id: Option<String>,
+    scope: Option<String>,
+) -> std::result::Result<CategoryDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let parent_id = clean_opt(parent_id)
+            .map(|raw| parse_uuid(&raw))
+            .transpose()?;
+        let scope = category_scope(scope)?;
+        let sort_order = db
+            .list_categories(ledger.id)?
+            .iter()
+            .map(|category| category.sort_order)
+            .max()
+            .unwrap_or(0)
+            + 10;
+        let category = db.create_category_scoped(
+            ledger.id,
+            name.trim(),
+            kind.trim(),
+            parent_id,
+            sort_order,
+            scope.as_deref(),
+        )?;
+        Ok(category_dto(category))
+    })
+}
+
+#[tauri::command]
+fn update_category(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    kind: String,
+    parent_id: Option<String>,
+    scope: Option<String>,
+) -> std::result::Result<CategoryDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let id = parse_uuid(&id)?;
+        db.get_category(id)?
+            .filter(|category| category.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy danh mục"))?;
+        let parent_id = clean_opt(parent_id)
+            .map(|raw| parse_uuid(&raw))
+            .transpose()?;
+        let scope = category_scope(scope)?;
+        let category =
+            db.update_category(id, name.trim(), kind.trim(), parent_id, scope.as_deref())?;
+        Ok(category_dto(category))
+    })
+}
+
+#[tauri::command]
+fn delete_category(state: State<'_, AppState>, id: String) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let id = parse_uuid(&id)?;
+        db.get_category(id)?
+            .filter(|category| category.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy danh mục"))?;
+        db.delete_category(id)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn update_account(
+    state: State<'_, AppState>,
+    input: UpdateAccountInput,
+) -> std::result::Result<AccountDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let id = parse_uuid(&input.id)?;
+        let account = db
+            .get_account(id)?
+            .filter(|account| account.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy tài khoản"))?;
+        let currency = Currency::new(&account.currency)?;
+        let opening_minor = parse_amount_minor(input.opening_balance.trim(), &currency)
+            .ok_or_else(|| anyhow!("không đọc được số dư đầu kỳ: {}", input.opening_balance))?;
+        let opening_date = match clean_opt(input.opening_date) {
+            Some(raw) => normalize_date(&raw)?,
+            None => account.opening_date.clone(),
+        };
+        let account_type = AccountType::from_str(input.account_type.trim())
+            .map_err(|_| anyhow!("loại tài khoản không hợp lệ: {}", input.account_type))?;
+        db.update_account(
+            id,
+            input.name.trim(),
+            account_type,
+            opening_minor,
+            &opening_date,
+            clean_opt(input.institution),
+            clean_opt(input.last4),
+        )?;
+        let raw_id = input.id.clone();
+        account_dtos(db, ledger.id)?
+            .into_iter()
+            .find(|row| row.id == raw_id)
+            .ok_or_else(|| anyhow!("không thấy tài khoản sau khi cập nhật"))
+    })
+}
+
+#[tauri::command]
+fn archive_account(
+    state: State<'_, AppState>,
+    id: String,
+    archived: bool,
+) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let id = parse_uuid(&id)?;
+        db.get_account(id)?
+            .filter(|account| account.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy tài khoản"))?;
+        db.archive_account(id, archived)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn list_budgets(
+    state: State<'_, AppState>,
+    month: Option<String>,
+) -> std::result::Result<Vec<xu_analytics::BudgetProgress>, String> {
+    with_db(&state, |db, ledger, _| {
+        let (label, _, _) = month_bounds(month.as_deref())?;
+        let today = now_local_date_string();
+        Ok(budget_progress(db.conn(), ledger.id, &label, &today)?)
+    })
+}
+
+#[tauri::command]
+fn save_budget(
+    state: State<'_, AppState>,
+    input: SaveBudgetInput,
+) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let limit_minor = parse_amount_minor(input.limit.trim(), &Currency::vnd())
+            .ok_or_else(|| anyhow!("không đọc được hạn mức: {}", input.limit))?
+            .abs();
+        if limit_minor == 0 {
+            bail!("hạn mức ngân sách phải lớn hơn 0");
+        }
+        let category_id = clean_opt(input.category_id)
+            .map(|raw| parse_uuid(&raw))
+            .transpose()?;
+        let start_date = match clean_opt(input.start_date) {
+            Some(raw) => {
+                let value = if raw.len() == 7 {
+                    format!("{raw}-01")
+                } else {
+                    raw
+                };
+                normalize_date(&value)?
+            }
+            None => format!("{}-01", &now_local_date_string()[..7]),
+        };
+        if let Some(raw_id) = clean_opt(input.id) {
+            let existing = db
+                .get_budget(parse_uuid(&raw_id)?)?
+                .filter(|budget| budget.ledger_id == ledger.id)
+                .ok_or_else(|| anyhow!("không thấy ngân sách"))?;
+            db.update_budget(existing.id, category_id, &start_date, limit_minor)?;
+        } else {
+            db.create_budget(
+                ledger.id,
+                NewBudget {
+                    category_id,
+                    period: "monthly".to_string(),
+                    start_date,
+                    limit_minor,
+                    currency: Currency::VND.to_string(),
+                    rollover: input.rollover.unwrap_or(false),
+                },
+            )?;
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn delete_budget(state: State<'_, AppState>, id: String) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let existing = db
+            .get_budget(parse_uuid(&id)?)?
+            .filter(|budget| budget.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy ngân sách"))?;
+        db.delete_budget(existing.id)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn list_recurring(state: State<'_, AppState>) -> std::result::Result<Vec<RecurringDto>, String> {
+    with_db(&state, |db, ledger, _| {
+        let accounts: HashMap<Uuid, String> = db
+            .list_accounts(ledger.id, true)?
+            .into_iter()
+            .map(|account| (account.id, account.name))
+            .collect();
+        let categories: HashMap<Uuid, String> = db
+            .list_categories(ledger.id)?
+            .into_iter()
+            .map(|category| (category.id, category.name))
+            .collect();
+        let today = now_local_date_string();
+        Ok(db
+            .list_recurring(ledger.id)?
+            .into_iter()
+            .map(|rule| RecurringDto {
+                id: rule.id.to_string(),
+                name: rule.name,
+                account_name: accounts
+                    .get(&rule.account_id)
+                    .cloned()
+                    .unwrap_or_else(|| "(tài khoản đã xoá)".to_string()),
+                account_id: rule.account_id.to_string(),
+                category_name: rule.category_id.and_then(|id| categories.get(&id).cloned()),
+                category_id: rule.category_id.map(|id| id.to_string()),
+                amount_minor: rule.amount_minor,
+                currency: rule.currency,
+                rrule: rule.rrule,
+                due: rule.status == "active" && rule.next_due <= today,
+                next_due: rule.next_due,
+                status: rule.status,
+            })
+            .collect())
+    })
+}
+
+#[tauri::command]
+fn save_recurring(
+    state: State<'_, AppState>,
+    input: SaveRecurringInput,
+) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let account_id = parse_uuid(&input.account_id)?;
+        let account = db
+            .get_account(account_id)?
+            .filter(|account| account.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy tài khoản"))?;
+        let currency = Currency::new(&account.currency)?;
+        let amount = parse_amount_minor(input.amount.trim(), &currency)
+            .ok_or_else(|| anyhow!("không đọc được số tiền định kỳ: {}", input.amount))?;
+        if amount == 0 {
+            bail!("số tiền định kỳ phải khác 0");
+        }
+        let name = input.name.trim();
+        if name.is_empty() {
+            bail!("tên giao dịch định kỳ không được rỗng");
+        }
+        let category_id = clean_opt(input.category_id)
+            .map(|raw| parse_uuid(&raw))
+            .transpose()?;
+        let next_due = local_date_or_default(input.next_due)?;
+        if let Some(raw_id) = clean_opt(input.id) {
+            let existing = db
+                .get_recurring(parse_uuid(&raw_id)?)?
+                .filter(|rule| rule.ledger_id == ledger.id)
+                .ok_or_else(|| anyhow!("không thấy giao dịch định kỳ"))?;
+            db.update_recurring(
+                existing.id,
+                name,
+                account_id,
+                category_id,
+                amount,
+                input.rrule.trim(),
+                &next_due,
+            )?;
+        } else {
+            db.create_recurring(
+                ledger.id,
+                NewRecurring {
+                    name: name.to_string(),
+                    account_id,
+                    category_id,
+                    amount_minor: amount,
+                    rrule: input.rrule.trim().to_string(),
+                    next_due,
+                },
+            )?;
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn set_recurring_status(
+    state: State<'_, AppState>,
+    id: String,
+    status: String,
+) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let existing = db
+            .get_recurring(parse_uuid(&id)?)?
+            .filter(|rule| rule.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy giao dịch định kỳ"))?;
+        db.set_recurring_status(existing.id, status.trim())?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn delete_recurring(state: State<'_, AppState>, id: String) -> std::result::Result<(), String> {
+    with_db(&state, |db, ledger, _| {
+        let existing = db
+            .get_recurring(parse_uuid(&id)?)?
+            .filter(|rule| rule.ledger_id == ledger.id)
+            .ok_or_else(|| anyhow!("không thấy giao dịch định kỳ"))?;
+        db.delete_recurring(existing.id)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn post_due_recurring(
+    state: State<'_, AppState>,
+    today: Option<String>,
+) -> std::result::Result<PostRecurringDto, String> {
+    with_db(&state, |db, ledger, _| {
+        let today = local_date_or_default(today)?;
+        let created = db.post_due_recurring(ledger.id, &today)?;
+        let count = created.len();
+        Ok(PostRecurringDto {
+            created: count,
+            rows: txn_dtos(db, ledger.id, &created)?,
+        })
+    })
+}
+
+#[tauri::command]
+fn import_batches(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> std::result::Result<Vec<ImportBatchDto>, String> {
+    with_db(&state, |db, ledger, _| {
+        let batches = db.list_import_batches(ledger.id, limit.unwrap_or(50).clamp(1, 200))?;
+        Ok(batches
+            .into_iter()
+            .map(|batch| {
+                let live_count: i64 = db
+                    .conn()
+                    .query_row(
+                        "SELECT count(*) FROM transactions
+                         WHERE import_batch_id = ?1 AND deleted_at IS NULL
+                           AND merged_into_id IS NULL",
+                        [batch.id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(0);
+                ImportBatchDto {
+                    id: batch.id.to_string(),
+                    account_id: batch.account_id.map(|id| id.to_string()),
+                    source: batch.source,
+                    file_name: batch.file_name,
+                    row_count: batch.row_count,
+                    status: batch.status,
+                    error: batch.error,
+                    imported_at: batch.imported_at,
+                    live_count,
+                }
+            })
+            .collect())
+    })
+}
+
+#[tauri::command]
+fn undo_import(state: State<'_, AppState>, id: String) -> std::result::Result<usize, String> {
+    with_db(&state, |db, ledger, _| {
+        let batch = db
+            .get_import_batch(parse_uuid(&id)?)?
+            .ok_or_else(|| anyhow!("không thấy đợt nhập"))?;
+        let owner: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT ledger_id FROM import_batches WHERE id = ?1",
+                [batch.id.to_string()],
+                |row| row.get(0),
+            )
+            .ok();
+        let ledger_key = ledger.id.to_string();
+        if owner.as_deref() != Some(ledger_key.as_str()) {
+            bail!("đợt nhập không thuộc sổ này");
+        }
+        Ok(db.undo_import_batch(batch.id)?)
+    })
+}
+
+#[tauri::command]
+fn verify_backup(file: String, password: String) -> std::result::Result<BackupInfoDto, String> {
+    let manifest = xu_backup::verify_backup(Path::new(&file), &password)
+        .map_err(|error| format!("{error:#}"))?;
+    Ok(backup_info(&manifest))
+}
+
+#[tauri::command]
+fn restore_backup(
+    state: State<'_, AppState>,
+    file: String,
+    password: String,
+) -> std::result::Result<RestoreResultDto, String> {
+    if password.chars().count() < BACKUP_PASSWORD_MIN {
+        return Err(format!(
+            "mật khẩu backup phải dài ít nhất {BACKUP_PASSWORD_MIN} ký tự"
+        ));
+    }
+    // Validate first: wrong password / corrupt file must not touch anything.
+    xu_backup::verify_backup(Path::new(&file), &password)
+        .map_err(|error| format!("không xác minh được backup: {error:#}"))?;
+    let mut guard = state
+        .backend
+        .lock()
+        .map_err(|_| "trạng thái DB bị khoá (poisoned)".to_string())?;
+    let backend = guard.as_ref().ok_or_else(|| {
+        state
+            .startup_error
+            .clone()
+            .unwrap_or_else(|| "chưa mở được cơ sở dữ liệu".to_string())
+    })?;
+    let db_path = default_db_path().map_err(|error| format!("{error:#}"))?;
+    let dir = db_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join("backups"))
+        .unwrap_or_else(|| PathBuf::from("backups"));
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("không tạo được thư mục backup {}", dir.display()))
+        .map_err(|error| format!("{error:#}"))?;
+    let stamp = xu_domain::timeutil::now_utc()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect::<String>();
+    let safety = dir.join(format!("pre-restore-{stamp}.xubk"));
+    xu_backup::create_backup(&backend.db, &password, &safety)
+        .map_err(|error| format!("không tạo được backup an toàn trước khi khôi phục: {error:#}"))?;
+    let report = xu_backup::restore_backup(Path::new(&file), &password, &backend.db)
+        .map_err(|error| format!("khôi phục thất bại (dữ liệu hiện tại không đổi): {error:#}"))?;
+    // Reopen so the cached ledger and connection reflect the restored data.
+    let _ = guard.take();
+    match open_backend() {
+        Ok(fresh) => *guard = Some(fresh),
+        Err(error) => {
+            return Err(format!(
+                "đã khôi phục dữ liệu nhưng không mở lại được DB: {error:#}"
+            ));
+        }
+    }
+    Ok(RestoreResultDto {
+        safety_backup: safety.display().to_string(),
+        rows_inserted: report.rows_inserted,
+        totals_match: report.totals_match,
+        manifest: backup_info(&report.manifest),
+    })
+}
+
+#[tauri::command]
+fn export_source_flow(
+    state: State<'_, AppState>,
+    period: String,
+    anchor: Option<String>,
+    file: String,
+) -> std::result::Result<String, String> {
+    let kind = parse_flow_kind(&period).map_err(|error| format!("{error:#}"))?;
+    let anchor = anchor.unwrap_or_else(now_local_date_string);
+    with_db(&state, |db, ledger, _| {
+        let report = source_flow_report(db.conn(), ledger.id, kind, &anchor, 0)?;
+        fs::write(Path::new(&file), source_flow_csv(&report))
+            .with_context(|| format!("không ghi được CSV: {file}"))?;
+        Ok(format!("{} ({})", report.label, report.key))
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Receipt images (stored compressed, lazy-loaded by the detail view)
 // ---------------------------------------------------------------------------
 
@@ -1709,7 +2653,32 @@ pub fn run() {
             remove_ocr_pack,
             parse_notification,
             parse_notifications,
-            create_backup
+            create_backup,
+            search_transactions,
+            get_transaction,
+            update_transaction,
+            merge_transactions,
+            unmerge_transaction,
+            create_transfer,
+            unlink_transfer,
+            add_category,
+            update_category,
+            delete_category,
+            update_account,
+            archive_account,
+            list_budgets,
+            save_budget,
+            delete_budget,
+            list_recurring,
+            save_recurring,
+            set_recurring_status,
+            delete_recurring,
+            post_due_recurring,
+            import_batches,
+            undo_import,
+            verify_backup,
+            restore_backup,
+            export_source_flow
         ])
         .run(tauri::generate_context!())
         .expect("lỗi khi chạy Xu");

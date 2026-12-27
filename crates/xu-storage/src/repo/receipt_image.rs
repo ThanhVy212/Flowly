@@ -40,7 +40,9 @@ impl Db {
             return Err(StorageError::Other("ảnh hóa đơn rỗng".into()));
         }
         if width == 0 || height == 0 {
-            return Err(StorageError::Other("kích thước ảnh hóa đơn không hợp lệ".into()));
+            return Err(StorageError::Other(
+                "kích thước ảnh hóa đơn không hợp lệ".into(),
+            ));
         }
         let txn_ledger: Option<String> = self
             .conn()

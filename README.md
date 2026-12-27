@@ -10,13 +10,15 @@ tách chi tiêu cá nhân/doanh nghiệp, báo cáo thu/chi, **quy đổi ngoạ
 USD/CNY sang VND** và **backup mã hóa có kiểm thử restore**. Kế hoạch gốc:
 [`plan-v3.md`](plan-v3.md).
 
-Trạng thái hiện tại: **Giai đoạn 1 (lõi + CLI) đã chạy được** và **khung UI
-Tauri 2 đã chạy thật trên máy này** (5 màn hình, DB SQLCipher, báo cáo cá nhân /
-doanh nghiệp, đa tiền tệ USD/CNY → VND). Giai đoạn 0 mới xong phần kỹ thuật.
-IMAP, PDF, parser sao kê
-thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có engine chạy
-được nhưng còn phụ thuộc gói ngôn ngữ Windows (xem
-[`docs/phase-0-go-no-go.md`](docs/phase-0-go-no-go.md)).
+Trạng thái hiện tại: **Giai đoạn 1 (lõi + CLI) đã chạy được** và **UI Tauri 2
+đã chạy thật trên máy này** (11 màn hình, DB SQLCipher, báo cáo cá nhân / doanh
+nghiệp, đa tiền tệ USD/CNY → VND, quản lý giao dịch / chuyển khoản / ngân sách
+/ định kỳ / danh mục & tài khoản, kiểm tra & khôi phục backup). Giai đoạn 0 mới
+xong phần kỹ thuật. IMAP, PDF, MoMo, parser sao kê thật, sync và template email
+thật **chưa làm**; OCR hóa đơn đã có engine chạy được nhưng còn phụ thuộc gói
+ngôn ngữ Windows (xem [`docs/phase-0-go-no-go.md`](docs/phase-0-go-no-go.md)).
+Phần **hoãn có chủ ý**: DPAPI/app lock, biểu đồ, PDF/MoMo, OCR batch, mục tiêu /
+công nợ, tag & luật phân loại trong UI (xem D35 trong nhật ký quyết định).
 
 ## Đã có gì
 
@@ -37,7 +39,14 @@ thật, sync và template email thật **chưa làm**; OCR hóa đơn đã có e
 | Tách chi tiêu cá nhân / doanh nghiệp + báo cáo kế toán CSV | Xong; có test và kiểm chứng qua CLI + UI |
 | Backup `.xubk`: Argon2id + XChaCha20-Poly1305 + zstd, verify, restore | Xong, roundtrip test xanh |
 | CLI `xu` | Xong (các lệnh dưới đây) |
-| UI Tauri 2 + SvelteKit | Xong khung + 6 màn hình (Tổng quan, Nhập tay, Chờ duyệt, Báo cáo, Nhập sao kê, Cài đặt); đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
+| UI Tauri 2 + SvelteKit | Xong 11 màn hình: Tổng quan, Nhập tay, Giao dịch, Duyệt & phân loại, Chuyển khoản, Ngân sách, Định kỳ, Báo cáo, Nhập sao kê, Quản lý, Cài đặt; đã chạy thật trên máy này bằng toolchain GNU (SQLCipher bật) |
+| Giao dịch & chuyển khoản nội bộ trong UI | Xong: màn **Giao dịch** tìm/lọc/phân trang/sửa/xoá mềm/duyệt/gộp & hoàn tác gộp/xem ảnh hóa đơn; màn **Chuyển khoản** tạo 2 chân đã duyệt (VND↔VND hoặc VND↔ngoại tệ) và hủy liên kết |
+| Danh mục & tài khoản | Xong màn **Quản lý**: sửa danh mục 2 cấp (chặn xoá nếu còn con/giao dịch/ngân sách/định kỳ/luật), sửa tài khoản (giữ nguyên loại tiền), lưu trữ / bỏ lưu trữ tài khoản |
+| Ngân sách tháng | Xong repo + `budget_progress` + màn **Ngân sách**: hạn mức theo danh mục hoặc tổng, tự cộng danh mục con, dự báo giao dịch định kỳ còn lại, cảnh báo vượt hạn mức, lưu cờ chuyển tiếp |
+| Giao dịch định kỳ | Xong repo + rrule đơn giản (`FREQ=DAILY|WEEKLY|MONTHLY|YEARLY;INTERVAL=n`) + màn **Định kỳ**: thêm/sửa/xoá/tạm dừng/kết thúc, ghi các kỳ đến hạn thành giao dịch chờ duyệt |
+| Lịch sử nhập & hoàn tác | Xong màn **Nhập sao kê**: danh sách đợt nhập kèm số giao dịch còn sống, hoàn tác đợt (xoá mềm, vẫn còn trong backup) |
+| Kiểm tra / khôi phục backup trong UI | Xong màn **Cài đặt**: chọn `.xubk`, nhập mật khẩu, xem manifest (số giao dịch, tổng số dư), khôi phục có xác nhận; trước khi thay DB app tự tạo backup an toàn `pre-restore-*.xubk` |
+| Xuất CSV giao dịch cá nhân theo kỳ | Xong nút *Xuất CSV giao dịch trong kỳ* ở màn **Báo cáo** (UTF-8 BOM, CRLF, đủ dòng giao dịch + TỔNG CỘNG) |
 | OCR hóa đơn (ảnh chụp/scan) | Xong engine `xu-ocr` (Windows.Media.Ocr, offline, nhiều lượt tiền xử lý rồi gộp từng trường) + khu vực **kéo thả ảnh hóa đơn** (hoặc bấm chọn ảnh) trong màn Nhập tay; đọc chi tiết hóa đơn điện tử (người bán, ngày, số hóa đơn, bảng hàng hóa, VAT, tổng tiền) và lưu kèm giao dịch. Lưu **ảnh hóa đơn nén WebP** (≤1600 px, ≤300 KB) trong DB (schema v5, `receipt_images`) để xem lại ở chi tiết giao dịch. Windows không có gói OCR tiếng Việt nên mặc định dùng `en-US`, dấu có thể sai — có **gói Tesseract tiếng Việt tuỳ chọn**, cài/gỡ riêng bằng 1 nút trong Cài đặt (app tự tải bản chính thức đã kiểm hash khi bấm nút; không kèm bộ cài) |
 | Dán tin nhắn/thông báo ngân hàng → gợi ý giao dịch (1 tin hoặc nhiều tin) | Xong parser heuristic + nút "Phân tích tin nhắn" trong màn Nhập tay; nhiều tin có bảng xem trước + nhập hàng loạt; CLI `xu parse-notification [--batch]` |
 | IMAP/OAuth, PDF, MoMo export, parser sao kê thật | Chưa (xem [`docs/manual-ingest-plan.md`](docs/manual-ingest-plan.md)) |
@@ -81,9 +90,10 @@ cargo build -p xu-cli --no-default-features --features plain
 
 Mã ở `apps/windows/` (SvelteKit 2 + Svelte 5, `adapter-static`) và
 `apps/windows/src-tauri/` (backend Rust gọi thẳng các crate lõi, nên chống trùng,
-op-log và backup hành xử y như CLI). Sáu màn hình: **Tổng quan**, **Nhập tay**,
-**Chờ duyệt**, **Báo cáo**, **Nhập sao kê**, **Cài đặt** (OCR tiếng Việt tuỳ
-chọn), kèm panel backup ở sidebar.
+op-log và backup hành xử y như CLI). 11 màn hình: **Tổng quan**, **Nhập tay**,
+**Giao dịch**, **Duyệt & phân loại**, **Chuyển khoản**, **Ngân sách**,
+**Định kỳ**, **Báo cáo**, **Nhập sao kê**, **Quản lý**, **Cài đặt** (OCR tiếng
+Việt tuỳ chọn, kiểm tra/khôi phục backup), kèm panel backup ở sidebar.
 
 Giao diện theo phong cách macOS (Sonoma/Sequoia): sidebar trong mờ, hairline
 separator, corner liên tục, bảng dạng inset list, chữ kiểu SF, công tắc và
@@ -139,6 +149,20 @@ Phân loại cá nhân/doanh nghiệp cũng đã chạy qua UI thật: nhập gi
 nghiệp kèm nhà cung cấp/số hóa đơn/VAT/hoàn ứng, đổi loại ở trang Chờ duyệt,
 xem panel tách chi tiêu ở Tổng quan và bảng tháng + bảng kế toán ở trang Báo
 cáo; CLI đọc lại cùng DB thấy đúng `scope`, `vat_minor`, `reimbursable`.
+
+**Quản lý chi tiêu hằng ngày trong UI**: màn **Giao dịch** gom tìm kiếm (nội
+dung, đối tác, số HĐ, danh mục, tài khoản), lọc trạng thái / tài khoản / danh
+mục / phân loại / khoảng ngày / chưa phân loại / có ảnh hóa đơn / đã gộp, phân
+trang, sửa đầy đủ (kể cả ngoại tệ + tỷ giá, thông tin doanh nghiệp), duyệt,
+xoá mềm, gộp trùng 2 bước và hoàn tác gộp; nút **Sửa** ở Tổng quan và Duyệt &
+phân loại mở thẳng form sửa. Màn **Chuyển khoản** tạo cặp chân nội bộ đã duyệt
+và cho hủy liên kết; màn **Ngân sách** xem tiến độ tháng + dự báo định kỳ; màn
+**Định kỳ** quản lý quy tắc lặp và ghi các kỳ đến hạn thành giao dịch **chờ
+duyệt**; màn **Quản lý** sửa/xoá danh mục 2 cấp và sửa/lưu trữ tài khoản (loại
+tiền cố định). Màn **Nhập sao kê** thêm lịch sử đợt nhập + hoàn tác; màn **Cài
+đặt** thêm kiểm tra & khôi phục backup (luôn tạo backup an toàn trước khi thay
+DB); màn **Báo cáo** thêm xuất CSV giao dịch cá nhân theo kỳ. Chi tiết quyết
+định: D35 trong [`docs/phase-0-decision-log.md`](docs/phase-0-decision-log.md).
 
 **Sao kê chưa có profile**: màn Nhập sao kê có mục **Tạo profile từ file (map
 cột)** — đọc 12 dòng đầu của CSV/Excel, hiện chữ cột, tự chọn dòng tiêu đề (dòng

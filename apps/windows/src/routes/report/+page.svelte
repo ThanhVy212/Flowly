@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import {
     exportBusinessReport,
+    exportSourceFlow,
     getBusinessReport,
     getScopeOverview,
     getSourceFlow,
@@ -76,6 +77,8 @@
   let loadingFlow = $state(true);
   let flowError = $state<string | null>(null);
   let flowRequest = 0;
+  let exportFlowBusy = $state(false);
+  let exportFlowError = $state<string | null>(null);
 
   const yearChoices = $derived(
     Array.from({ length: 6 }, (_, index) => currentYear - index)
@@ -210,9 +213,34 @@
     }
   }
 
+  async function exportFlowCsv() {
+    exportFlowError = null;
+    notice = null;
+    if (!isTauri) {
+      exportFlowError = 'Chế độ xem trước: xuất file cần app Tauri.';
+      return;
+    }
+    exportFlowBusy = true;
+    try {
+      const suffix = flowKind === 'week' ? 'tuan' : 'thang';
+      const anchor = flowAnchor || todayIso();
+      const file = await pickSavePath(`giao-dich-${suffix}-${anchor}.csv`, [
+        { name: 'CSV giao dịch trong kỳ', extensions: ['csv'] }
+      ]);
+      if (!file) return;
+      const label = await exportSourceFlow({ period: flowKind, anchor, file });
+      notice = `Đã xuất CSV giao dịch kỳ ${label}: ${file}`;
+    } catch (err) {
+      exportFlowError = message(err);
+    } finally {
+      exportFlowBusy = false;
+    }
+  }
+
   function chooseFlowKind(next: FlowPeriodKind) {
     if (flowKind === next) return;
     flowKind = next;
+    exportFlowError = null;
     loadFlow();
   }
 
@@ -361,6 +389,8 @@
     </div>
   {/if}
 
+  {#if exportFlowError}<div class="error-text" style="margin-bottom:10px">{exportFlowError}</div>{/if}
+
   {#if loadingFlow}
     <div class="empty">Đang tải…</div>
   {:else if flowError}
@@ -374,7 +404,17 @@
         <strong>{flow.label}</strong>
         <span class="muted"> · {formatDayLabel(flow.from)} → {formatDayLabel(flow.to)}</span>
       </div>
-      <span class="chip">Chưa duyệt / đã xoá / gộp không tính</span>
+      <div class="row-flex" style="flex:none;gap:8px">
+        <span class="chip">Chưa duyệt / đã xoá / gộp không tính</span>
+        <button
+          class="btn secondary small"
+          type="button"
+          onclick={exportFlowCsv}
+          disabled={exportFlowBusy || loadingFlow}
+        >
+          {exportFlowBusy ? 'Đang xuất…' : 'Xuất CSV giao dịch trong kỳ'}
+        </button>
+      </div>
     </div>
 
     <div class="stat-row" style="margin-bottom:16px">
